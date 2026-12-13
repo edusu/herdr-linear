@@ -163,14 +163,22 @@ it there, and you close it as any pane.
 ![An issue's screen in the app, on the demo: its status, assignee, priority, project, cycle, labels, its pull request and branch, then its description](docs/images/app-issue.png)
 
 An issue's screen has its status, assignee, priority, project, cycle,
-labels, due date and branch, then its description as Markdown. Its keys,
-along the bottom and clickable:
+labels, due date and branch, then its description and its comments as
+Markdown (oldest first, replies under what they answer), and a field to send
+a comment (`cmd+enter` or *Send*). A click on the status, assignee,
+priority, project or due date opens a dropdown of its choices beside it
+(with a search for members and projects, and a typed `YYYY-MM-DD` for a due
+date), saved as soon as you choose; a click on the title, or *Edit* above
+the description, edits them. Its keys, the first ones along the bottom and
+clickable:
 
 | key | does |
 |-----|------|
 | `w` | its worktree, in a space: opened if it has one, made if not |
 | `s` | start: checked first (never a closed issue, or a coworker's), then its worktree, In Progress and yours, and an agent in it asked to work on it (`/linear-ticket` where Claude Code has one); a new worktree only |
-| `c` | change its status |
+| `c` / `a` / `p` / `j` / `d` | change its status / assignee / priority / project / due date: `↑` `↓` and `enter` choose, `esc` closes |
+| `e` | edit its title and description: `tab` between them, `cmd+enter` (or Enter in the title, or *Save*) saves, `esc` cancels. A description that changed in Linear meanwhile is never overwritten: the save is refused, and what you typed stays |
+| `cmd+enter` | in the comment field, sends it; `esc` leaves the field, keeping what you typed |
 | `n` | a new issue |
 | `g` | its pull request (linked in Linear), in herdr-github's GitHub mod |
 | `o` / `y` / `b` | open it in Linear / copy its key / copy its branch |

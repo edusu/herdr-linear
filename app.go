@@ -8,6 +8,7 @@ package main
 // fetch) runs as a job in the background, and the mod asks after it.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -15,10 +16,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -35,19 +38,22 @@ type appRequest struct {
 	Workspace string `json:"workspace,omitempty"` // its id; "" for the only (or first) one
 	Tab       string `json:"tab,omitempty"`       // list: mine, recent, projects, project
 	Project   string `json:"project,omitempty"`   // list project, project: its id
-	Issue     string `json:"issue,omitempty"`     // detail, set-state, check-start, start: its id
+	Issue     string `json:"issue,omitempty"`     // detail, set-state, update, comment, check-start, start: its id
 	Key       string `json:"key,omitempty"`       // find: "ENG-142", or a number
 	Query     string `json:"query,omitempty"`     // search: the words; graphql: the document
 	State     string `json:"state,omitempty"`     // set-state: the state's id
-	Team      string `json:"team,omitempty"`      // states: the team's id
+	Team      string `json:"team,omitempty"`      // states, members: the team's id
+	Body      string `json:"body,omitempty"`      // comment: its text, Markdown
 	// start: what the worktree was made for, to check it still is.
 	Branch    string         `json:"branch,omitempty"`
 	TeamKey   string         `json:"teamKey,omitempty"`
 	New       *appNew        `json:"new,omitempty"`       // create
+	Edit      *appEdit       `json:"edit,omitempty"`      // update
 	Target    *appTree       `json:"target,omitempty"`    // worktree
 	Repo      string         `json:"repo,omitempty"`      // worktree: exact absolute base checkout; overrides config and dirs
 	Dirs      []string       `json:"dirs,omitempty"`      // worktree: where you are (the shown space's folder)
 	Path      string         `json:"path,omitempty"`      // unworktree
+	Paths     []string       `json:"paths,omitempty"`     // check-worktrees
 	Variables map[string]any `json:"variables,omitempty"` // graphql
 	Write     bool           `json:"write,omitempty"`     // graphql: allows a mutation
 	BG        bool           `json:"bg,omitempty"`
@@ -65,6 +71,21 @@ type appNew struct {
 	State       string `json:"state"`
 	Priority    int    `json:"priority"`
 	AssignToMe  bool   `json:"assignToMe"`
+}
+
+// appEdit is what changes on an issue: a field left out stays as it is.
+type appEdit struct {
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	// The description as the detail request returned it. Given, the update is
+	// refused when Linear's has changed since: it would be overwritten.
+	Base     *string `json:"base,omitempty"`
+	Priority *int    `json:"priority,omitempty"` // 0 (none) to 4 (low)
+	// "" takes it away: no assignee (else a user's id), no project (else a
+	// project's id), no due date (else YYYY-MM-DD).
+	Assignee *string `json:"assignee,omitempty"`
+	Project  *string `json:"project,omitempty"`
+	DueDate  *string `json:"dueDate,omitempty"`
 }
 
 // appTree is what a worktree is for: an issue's branch, or a project's.
@@ -93,6 +114,7 @@ type appIssue struct {
 	TeamKey    string        `json:"teamKey"`
 	Project    *projectRef   `json:"project,omitempty"`
 	Assignee   string        `json:"assignee,omitempty"`
+	AssigneeID string        `json:"assigneeId,omitempty"`
 	Mine       bool          `json:"mine"`
 	Group      string        `json:"group"` // the heading it's listed under
 }
@@ -109,7 +131,7 @@ func issueOf(is issue) appIssue {
 		out.Project = &p
 	}
 	if is.Assignee != nil {
-		out.Assignee, out.Mine = clean(is.Assignee.Name, false), is.Assignee.IsMe
+		out.Assignee, out.AssigneeID, out.Mine = clean(is.Assignee.Name, false), is.Assignee.ID, is.Assignee.IsMe
 	}
 	return out
 }
@@ -226,6 +248,11 @@ func appAnswer(ctx context.Context, cfg config, req appRequest) (any, error) {
 			return map[string]any{"ok": true}, nil
 		}
 		return map[string]any{"ok": true}, removeAppWorktree(ctx, req.Path)
+	case "check-worktrees":
+		if req.Demo {
+			return map[string]any{"gone": []string{}}, nil
+		}
+		return map[string]any{"gone": goneWorktrees(ctx, req.Paths)}, nil
 	}
 
 	src, w, demo, err := appClient(ctx, cfg, req)
@@ -338,6 +365,11 @@ func appAnswer(ctx context.Context, cfg config, req appRequest) (any, error) {
 			out["startWhy"] = err.Error()
 		}
 		out["prs"] = pullRequestsOf(d.Attachments.Nodes)
+		cs, more, err := src.issueComments(ctx, req.Issue)
+		if err != nil {
+			return nil, err
+		}
+		out["comments"], out["moreComments"] = commentsOf(cs), more
 		return out, nil
 	case "project":
 		d, err := src.projectDetail(ctx, req.Project)
@@ -358,6 +390,63 @@ func appAnswer(ctx context.Context, cfg config, req appRequest) (any, error) {
 			return nil, err
 		}
 		return saved(map[string]any{"issue": issueOf(is), "note": is.Identifier + " is " + is.State.Name})
+	case "update":
+		e := req.Edit
+		if e == nil || *e == (appEdit{Base: e.Base}) {
+			return nil, errors.New("nothing to change")
+		}
+		if e.Priority != nil && (*e.Priority < 0 || *e.Priority > 4) {
+			return nil, errors.New("a priority is 0 (none) to 4 (low)")
+		}
+		if e.DueDate != nil && *e.DueDate != "" {
+			if _, err := time.Parse(time.DateOnly, *e.DueDate); err != nil {
+				return nil, fmt.Errorf("%q isn't a date: write it YYYY-MM-DD", *e.DueDate)
+			}
+		}
+		if e.Title != nil {
+			t := strings.TrimSpace(*e.Title)
+			if t == "" {
+				return nil, errors.New("an issue needs a title")
+			}
+			e.Title = &t
+		}
+		if e.Description != nil && e.Base != nil {
+			d, err := src.issueDetail(ctx, req.Issue)
+			if err != nil {
+				return nil, err
+			}
+			if clean(d.Description, true) != *e.Base {
+				return nil, errors.New("its description changed in Linear since you opened it; reload it (r) and edit again")
+			}
+		}
+		if err := src.editIssue(ctx, req.Issue, *e); err != nil {
+			return nil, err
+		}
+		is, err := src.freshIssue(ctx, req.Issue)
+		if err != nil {
+			return nil, err
+		}
+		return saved(map[string]any{"issue": issueOf(is), "note": "Saved " + is.Identifier})
+	case "comment":
+		body := strings.TrimSpace(req.Body)
+		if body == "" {
+			return nil, errors.New("write the comment first")
+		}
+		if err := src.addComment(ctx, req.Issue, body); err != nil {
+			return nil, err
+		}
+		return saved(map[string]any{"note": "Comment sent"})
+	case "members":
+		ms, err := src.teamMembers(ctx, req.Team)
+		if err != nil {
+			return nil, err
+		}
+		out := []person{}
+		for _, m := range ms {
+			m.Name = clean(m.Name, false)
+			out = append(out, m)
+		}
+		return map[string]any{"members": out}, nil
 	case "check-start":
 		// Start's first step: Linear's copy now, and whether it may be started.
 		is, err := src.freshIssue(ctx, req.Issue)
@@ -440,6 +529,52 @@ func pullRequestsOf(as []attachment) []appPR {
 		n := 0
 		fmt.Sscan(m[3], &n)
 		out = append(out, appPR{Host: m[1], Repo: m[2], Number: n, Title: clean(a.Title, false), URL: a.URL})
+	}
+	return out
+}
+
+// appComment is a comment as the issue's screen shows it.
+type appComment struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	Body      string `json:"body"`
+	CreatedAt string `json:"createdAt"`
+	Reply     bool   `json:"reply"` // to the comment above it that isn't a reply
+}
+
+// commentsOf puts an issue's comments in reading order: oldest first, each
+// thread's replies right after the comment they answer.
+func commentsOf(cs []comment) []appComment {
+	at := func(c comment) time.Time {
+		t, _ := time.Parse(time.RFC3339, c.CreatedAt)
+		return t
+	}
+	sort.SliceStable(cs, func(i, j int) bool { return at(cs[i]).Before(at(cs[j])) })
+	loaded := map[string]bool{}
+	for _, c := range cs {
+		loaded[c.ID] = true
+	}
+	of := func(c comment, reply bool) appComment {
+		name := "Linear" // an integration's, with no user
+		if c.BotActor != nil {
+			name = cmp.Or(c.BotActor.Name, name)
+		}
+		if c.User != nil {
+			name = cmp.Or(c.User.DisplayName, c.User.Name, name)
+		}
+		return appComment{ID: c.ID, Author: clean(name, false), Body: clean(c.Body, true), CreatedAt: c.CreatedAt, Reply: reply}
+	}
+	out := []appComment{}
+	for _, c := range cs {
+		if c.Parent != nil && loaded[c.Parent.ID] {
+			continue // under its parent
+		}
+		out = append(out, of(c, false))
+		for _, r := range cs {
+			if r.Parent != nil && r.Parent.ID == c.ID {
+				out = append(out, of(r, true))
+			}
+		}
 	}
 	return out
 }
@@ -529,6 +664,9 @@ func appWorktree(ctx context.Context, cfg config, t appTree, dirs []string, expl
 	if path := gitWorktreeOn(ctx, repo, t.Branch); path != "" {
 		return map[string]any{"path": path, "created": false, "prompt": prompt}, nil
 	}
+	// A worktree whose folder was deleted still holds its branch: git won't
+	// check the branch out again until that record is pruned.
+	_, _ = git(ctx, repo, "worktree", "prune")
 	if cfg.WorktreeCommand != "" {
 		path, err := worktreeByCommand(ctx, cfg, repo, target{Branch: t.Branch, Label: t.Label, TeamKey: t.TeamKey})
 		if err != nil {
@@ -590,11 +728,36 @@ func gitWorktreeOn(ctx context.Context, repo, branch string) string {
 				b = strings.TrimPrefix(r, "refs/heads/")
 			}
 		}
-		if path != "" && b == branch {
+		if _, err := os.Stat(path); path != "" && b == branch && !errors.Is(err, fs.ErrNotExist) {
 			return path
 		}
 	}
 	return ""
+}
+
+// goneWorktrees is which of paths are surely no worktree any more: missing,
+// or a folder that isn't a checkout's top level. One that can't be told
+// (unreadable, git not there) is left out, so it's kept.
+func goneWorktrees(ctx context.Context, paths []string) []string {
+	gone := []string{}
+	for _, p := range paths {
+		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+			gone = append(gone, p)
+			continue
+		} else if err != nil {
+			continue
+		}
+		top, err := gitOutput(ctx, p, "rev-parse", "--show-toplevel")
+		if ctx.Err() != nil {
+			break
+		}
+		var exit *exec.ExitError
+		real, rerr := filepath.EvalSymlinks(p)
+		if errors.As(err, &exit) || err == nil && rerr == nil && strings.TrimSuffix(top, "\n") != real {
+			gone = append(gone, p)
+		}
+	}
+	return gone
 }
 
 // removeAppWorktree removes a worktree once its issue is done, never forcing:
@@ -630,9 +793,10 @@ func demoWorktree(t appTree) map[string]any {
 type appDemo struct{ src *demoSource }
 
 type demoSaved struct {
-	Issues  []issue                 `json:"issues"`
-	Created []string                `json:"created"`
-	Details map[string]*issueDetail `json:"details"`
+	Issues   []issue                 `json:"issues"`
+	Created  []string                `json:"created"`
+	Details  map[string]*issueDetail `json:"details"`
+	Comments map[string][]comment    `json:"comments"`
 }
 
 func appDemoPath() string { return filepath.Join(stateDir(), "app-demo.json") }
@@ -645,17 +809,19 @@ func loadAppDemo() *appDemo {
 		for id, det := range s.Details {
 			d.src.details[id] = det
 		}
+		if s.Comments != nil {
+			d.src.comments = s.Comments
+		}
 	}
 	return d
 }
 
 func (d *appDemo) save() error {
 	d.src.mu.Lock()
-	s := demoSaved{Issues: d.src.issues, Created: d.src.created, Details: map[string]*issueDetail{}}
-	for _, id := range d.src.created {
-		if det := d.src.details[id]; det != nil {
-			s.Details[id] = det
-		}
+	s := demoSaved{Issues: d.src.issues, Created: d.src.created, Details: map[string]*issueDetail{}, Comments: d.src.comments}
+	// Every detail, not only the created issues': an edited description stays too.
+	for id, det := range d.src.details {
+		s.Details[id] = det
 	}
 	data, err := json.Marshal(s)
 	d.src.mu.Unlock()

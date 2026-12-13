@@ -30,6 +30,13 @@ type source interface {
 	projectDetail(ctx context.Context, id string) (*projectDetail, error)
 	teamStates(ctx context.Context, teamID string) ([]workflowState, error)
 	setState(ctx context.Context, issueID, stateID string) error
+	// editIssue changes the fields e gives (Base aside): nil leaves one as it is.
+	editIssue(ctx context.Context, issueID string, e appEdit) error
+	// teamMembers is a team's active users, by name.
+	teamMembers(ctx context.Context, teamID string) ([]person, error)
+	// issueComments is an issue's first 50 comments, and whether it has more.
+	issueComments(ctx context.Context, issueID string) ([]comment, bool, error)
+	addComment(ctx context.Context, issueID, body string) error
 	// freshIssue re-reads one issue, for decisions that must not rest on what
 	// the popup loaded minutes ago.
 	freshIssue(ctx context.Context, id string) (issue, error)
@@ -544,6 +551,88 @@ func (c *linearClient) createIssue(ctx context.Context, n newIssue) (issue, erro
 
 func (c *linearClient) setState(ctx context.Context, issueID, stateID string) error {
 	return c.updateIssue(ctx, issueID, map[string]any{"stateId": stateID})
+}
+
+func (c *linearClient) editIssue(ctx context.Context, issueID string, e appEdit) error {
+	input := map[string]any{}
+	if e.Title != nil {
+		input["title"] = *e.Title
+	}
+	if e.Description != nil {
+		input["description"] = *e.Description
+	}
+	if e.Priority != nil {
+		input["priority"] = *e.Priority
+	}
+	// Linear clears one given as null.
+	for k, v := range map[string]*string{"assigneeId": e.Assignee, "projectId": e.Project, "dueDate": e.DueDate} {
+		if v != nil && *v == "" {
+			input[k] = nil
+		} else if v != nil {
+			input[k] = *v
+		}
+	}
+	return c.updateIssue(ctx, issueID, input)
+}
+
+func (c *linearClient) teamMembers(ctx context.Context, teamID string) ([]person, error) {
+	type reply struct {
+		Team struct {
+			Members connection[person] `json:"members"`
+		} `json:"team"`
+	}
+	q := `query($id: String!, $after: String) { team(id: $id) { members(first: 100, after: $after, filter: { active: { eq: true } }) {
+  nodes { id displayName isMe } ` + pageFields + ` } } }`
+	ms, err := fetchAll(ctx, c, q, map[string]any{"id": teamID}, func(r *reply) *connection[person] { return &r.Team.Members })
+	sort.SliceStable(ms, func(i, j int) bool { return strings.ToLower(ms[i].Name) < strings.ToLower(ms[j].Name) })
+	return ms, err
+}
+
+// comment is one of an issue's comments. An integration's has no user.
+type comment struct {
+	ID        string  `json:"id"`
+	Body      string  `json:"body"`
+	CreatedAt string  `json:"createdAt"`
+	User      *author `json:"user"`
+	BotActor  *author `json:"botActor"`
+	Parent    *struct {
+		ID string `json:"id"`
+	} `json:"parent"`
+}
+
+type author struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+}
+
+func (c *linearClient) issueComments(ctx context.Context, issueID string) ([]comment, bool, error) {
+	var res struct {
+		Issue struct {
+			Comments connection[comment] `json:"comments"`
+		} `json:"issue"`
+	}
+	q := `query($id: String!) { issue(id: $id) { comments(first: 50) {
+  nodes { id body createdAt user { name displayName } botActor { name } parent { id } } ` + pageFields + ` } } }`
+	if err := c.query(ctx, q, map[string]any{"id": issueID}, &res); err != nil {
+		return nil, false, err
+	}
+	return res.Issue.Comments.Nodes, res.Issue.Comments.PageInfo.HasNextPage, nil
+}
+
+func (c *linearClient) addComment(ctx context.Context, issueID, body string) error {
+	var res struct {
+		CommentCreate struct {
+			Success bool `json:"success"`
+		} `json:"commentCreate"`
+	}
+	q := `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`
+	if err := c.query(ctx, q, map[string]any{"input": map[string]any{"issueId": issueID, "body": body}}, &res); err != nil {
+		return err
+	}
+	if !res.CommentCreate.Success {
+		return errors.New("Linear didn't save the comment")
+	}
+	return nil
 }
 
 func (c *linearClient) updateIssue(ctx context.Context, issueID string, input map[string]any) error {

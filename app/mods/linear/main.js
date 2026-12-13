@@ -12,10 +12,10 @@
 
 import { View, div } from "gpui-kit";
 import * as fs from "fs/promises";
-import { v_flex, h_flex, InputState, Input, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
 import { agents, panes, focused, machines, spaces, run, exec, theme, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents } from "herdr";
 import { PLACEMENTS, placementOf } from "./placement.js";
-import { tones, tint, countPill, stateIcon, projectIcon, PRIORITIES, priorityIcon, hue, icon, chip, words, key, MONO, tx, bx, setSizes } from "./look.js";
+import { tones, tint, countPill, stateIcon, projectIcon, PRIORITIES, priorityIcon, hue, icon, chip, words, key, ago, MONO, tx, bx, setSizes } from "./look.js";
 import { settingsOf, sizesOf, linkFor } from "./settings.js";
 
 // The herdr-linear this mod is part of (its release; the repo's tests hold it
@@ -122,6 +122,20 @@ const HEADING_H = 30;
 const ROW_H = 36;
 const LIST_H = 560;
 
+// The most options a field's dropdown lists; a search narrows the rest.
+const PICK_MAX = 10;
+// A day from today, as Linear writes a due date: YYYY-MM-DD, here.
+const dayFrom = (n) => {
+  const t = new Date();
+  t.setDate(t.getDate() + n);
+  return [t.getFullYear(), t.getMonth() + 1, t.getDate()].map((x) => String(x).padStart(2, "0")).join("-");
+};
+// Date() takes 2026-02-30 as March 2: only a day that comes back as written is one.
+const isDate = (s) => {
+  const t = new Date(`${s}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(t.getTime()) && t.toISOString().startsWith(s);
+};
+
 const machineOf = (address) => (address?.includes("/") ? address.split("/")[0] : null);
 
 function place(s) {
@@ -197,6 +211,24 @@ export default class Linear extends View {
       if (first) this.pickProject(first.id, cx);
     });
     this.desc.on("submit", (_e, cx) => this.submit(cx));
+    // An issue's new comment; what's typed for another issue waits in drafts.
+    this.comment = TextareaState.new({ placeholder: "Leave a comment (Markdown)…" });
+    this.comment.set_auto_grow(2, 8);
+    this.comment.on("focus", () => (this.typing = true));
+    this.comment.on("blur", () => (this.typing = false));
+    this.drafts = {};
+    // A field's dropdown on an issue's screen (this.pick): its search, or a typed due date.
+    this.members = {}; // by team id
+    this.pickSearch = InputState.new({ placeholder: "Search…" });
+    this.pickDate = InputState.new({ placeholder: "Or a date: YYYY-MM-DD" });
+    for (const s of [this.pickSearch, this.pickDate]) {
+      s.on("change", (_e, cx) => {
+        const p = this.pick;
+        if (p?.input === s && s.value() !== p.q) (p.q = s.value()), (p.at = 0);
+        cx.notify();
+      });
+      s.on("submit", (_e, cx) => this.pick?.input === s && this.pickSubmit(cx));
+    }
     this.input.focus();
     cx.timer.after(400, () => this.screen === "list" && this.input.focus());
 
@@ -210,12 +242,16 @@ export default class Linear extends View {
       if (fresh && settings.default_tab !== "last") this.tab = settings.default_tab;
       // cmd-l always opens the popup: it goes where the placement setting says.
       if (fresh && !this.demo && this.own.overlay && settings.placement !== "popup") return this.moveTo(settings.placement, true);
+      this.checkTrees(cx);
       await this.readCache(cx);
       await this.start(cx);
       if (p.issue) await this.openByKey(p.issue, cx);
       cx.notify();
     });
-    cx.timer.every(60000, (cx) => this.screen === "list" && !this.busy && this.loadAll(cx));
+    cx.timer.every(60000, (cx) => {
+      this.checkTrees(cx);
+      if (this.screen === "list" && !this.busy) this.loadAll(cx);
+    });
 
     // Key bindings and `herdr-app do`: linear.escape, linear.demo,
     // linear.next, linear.prev, linear.reload.
@@ -227,6 +263,10 @@ export default class Linear extends View {
         else if (c === "focus") (this.signedOut ? this.keys : this.screen === "list" ? this.input : this.screen === "create" ? this.title : this.keys).focus();
         // Tab (keys.json binds it here, over the app's own): on the new
         // issue's form, from the title to the description and back.
+        else if ((c === "tab" || c === "backtab") && this.edit) {
+          const next = this.formField === "title" ? this.edit.desc : this.edit.title;
+          cx.timer.after(0, () => next.focus());
+        }
         else if ((c === "tab" || c === "backtab") && this.screen === "create" && !this.projOpen) {
           const next = this.formField === "title" ? this.desc : this.title;
           cx.timer.after(0, () => next.focus());
@@ -505,13 +545,20 @@ export default class Linear extends View {
   }
 
   openIssue(is, cx, direct = false) {
+    if (this.cur?.id !== is.id) {
+      if (this.cur) this.drafts[this.cur.id] = this.comment.value();
+      this.comment.set_value(this.drafts[is.id] ?? "");
+    }
     this.screen = "issue";
     this.cur = is;
+    this.edit = this.pick = null;
+    this.typing = false;
     this.detail = null;
     this.menu = null;
     this.err = this.flash = "";
     this.direct = direct;
     this.loadDetail(cx);
+    this.checkTrees(cx, [is.branch]);
     this.focusKeys(cx);
     cx.notify();
   }
@@ -563,6 +610,7 @@ export default class Linear extends View {
     this.projDetail = null;
     this.menu = null;
     this.err = this.flash = "";
+    this.checkTrees(cx, [p.branch]);
     cx.spawn(async (cx) => {
       try {
         this.projDetail = await this.linear({ op: "project", project: p.id });
@@ -599,6 +647,7 @@ export default class Linear extends View {
       return run("mod.open", { name: this.from });
     }
     this.direct = false;
+    this.edit = this.pick = null;
     const id = this.screen === "project" ? this.curProject?.id : this.cur?.id;
     this.screen = "list";
     this.menu = null;
@@ -610,6 +659,17 @@ export default class Linear extends View {
   }
 
   escape(cx) {
+    if (this.pick || this.typing) {
+      this.pick = null;
+      this.typing = false;
+      this.focusKeys(cx);
+      return cx.notify();
+    }
+    if (this.edit) {
+      this.edit = null;
+      this.focusKeys(cx);
+      return cx.notify();
+    }
     if (this.projOpen) {
       this.projOpen = false;
       return cx.notify();
@@ -701,34 +761,186 @@ export default class Linear extends View {
 
   // ── changing it ────────────────────────────────────────────────────────
 
-  // The status menu: the team's statuses in Linear's order, the current one
-  // chosen.
-  statusMenu(cx) {
+  // A change to the issue, saved at once; then its screen and the lists are read again.
+  save(req, label, cx) {
+    const id = this.cur.id;
+    this.busy = label;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.say((await this.linear(req)).note, cx);
+      } catch (e) {
+        this.say(String(e?.message ?? e), cx, true);
+      }
+      this.busy = "";
+      if (this.cur?.id === id) this.loadDetail(cx);
+      this.loadAll(cx);
+    });
+  }
+
+  change(edit, cx) {
+    this.save({ op: "update", issue: this.cur.id, edit }, `Saving ${this.cur.identifier}…`, cx);
+  }
+
+  // A field's dropdown, anchored to it: status, assignee, priority, project
+  // or due date. A click on the field or its key opens it.
+  openPick(id, cx) {
+    // The press that closed it, on its own field, isn't a click to open it again.
+    if (this.pickClosed?.id === id && Date.now() - this.pickClosed.at < 400) return;
+    if (!this.detail) return this.say("Still loading…", cx);
+    const input = { assignee: this.pickSearch, project: this.pickSearch, due: this.pickDate }[id] ?? null;
+    input?.set_value("");
+    this.pick = { id, input, q: "", at: 0 };
+    this.pick.at = Math.max(0, this.pickItems(this.pick).slice(0, PICK_MAX).findIndex((x) => x.on));
+    this.menu = null;
+    if (id === "assignee" && !this.members[this.cur.teamId]) this.loadMembers(this.cur.teamId, cx);
+    cx.timer.after(30, () => (input ?? this.keys).focus());
+    cx.notify();
+  }
+
+  loadMembers(team, cx) {
+    cx.spawn(async (cx) => {
+      try {
+        this.members[team] = (await this.linear({ op: "members", team })).members ?? [];
+        const p = this.pick;
+        if (p?.id === "assignee" && !p.q) p.at = Math.max(0, this.pickItems(p).slice(0, PICK_MAX).findIndex((x) => x.on));
+      } catch (e) {
+        this.say(String(e?.message ?? e), cx, true);
+      }
+      cx.notify();
+    });
+  }
+
+  // The open dropdown's options, those its search matches; the current one is on.
+  // Colours only where it's drawn (o).
+  pickItems(p, o = {}) {
+    const is = this.cur;
+    const d = this.detail;
+    let items;
+    switch (p.id) {
+      case "state":
+        items = d.states.map((s) => ({ label: s.name, icon: stateIcon(s), color: hue(o, s.color), on: s.id === is.state?.id,
+          run: (cx) => this.save({ op: "set-state", issue: is.id, state: s.id }, `Moving ${is.identifier} to ${s.name}…`, cx) }));
+        break;
+      case "priority":
+        items = PRIORITIES.map((label, i) => ({ label, icon: priorityIcon(i), color: i === 1 ? o.fix : o.muted, on: i === is.priority, run: (cx) => this.change({ priority: i }, cx) }));
+        break;
+      case "assignee": {
+        const ms = this.members[is.teamId] ?? [];
+        const me = ms.find((m) => m.isMe);
+        items = [...(me ? [{ label: `Me (${me.displayName})`, id: me.id }] : []), { label: "Nobody", id: "" }, ...ms.filter((m) => !m.isMe).map((m) => ({ label: m.displayName, id: m.id }))]
+          .map((x) => ({ ...x, icon: x.id ? "person" : null, on: x.id === (is.assigneeId ?? ""), run: (cx) => this.change({ assignee: x.id }, cx) }));
+        break;
+      }
+      case "project":
+        items = [{ label: "No project", id: "" }, ...this.projectsFor({ key: is.teamKey }).map((x) => ({ label: x.name, id: x.id, icon: projectIcon(x.status.type), color: hue(o, x.status.color) }))]
+          .map((x) => ({ ...x, on: x.id === (is.project?.id ?? ""), run: (cx) => this.change({ project: x.id }, cx) }));
+        break;
+      case "due":
+        return [["Today", 0], ["Tomorrow", 1], ["In a week", 7], ["None", null]].map(([label, n]) => {
+          const date = n === null ? "" : dayFrom(n);
+          return { label, hint: date, icon: date ? "calendar" : null, on: date === (d.dueDate ?? ""), run: (cx) => this.change({ dueDate: date }, cx) };
+        });
+    }
+    const q = (p.input?.value() ?? "").trim().toLowerCase();
+    return items.filter((x) => !q || x.label.toLowerCase().includes(q));
+  }
+
+  pickKey(k, cx) {
+    const p = this.pick;
+    const n = Math.min(this.pickItems(p).length, PICK_MAX);
+    if (k === "down" && n) p.at = (p.at + 1) % n;
+    else if (k === "up" && n) p.at = (p.at + n - 1) % n;
+    // A field's own Enter is its submit.
+    else if (k === "enter" && !p.input) this.pickSubmit(cx);
+    else return false;
+    return true;
+  }
+
+  pickSubmit(cx) {
+    const p = this.pick;
+    if (!p) return;
+    const typed = p.id === "due" ? p.input.value().trim() : "";
+    // One that isn't a date keeps the dropdown open, with what was typed.
+    if (typed && !isDate(typed)) return this.say(`${typed} isn't a date: write it YYYY-MM-DD.`, cx, true);
+    const it = typed ? { run: (cx) => this.change({ dueDate: typed }, cx) } : this.pickItems(p)[p.at];
+    if (it) this.choosePick(it, cx);
+  }
+
+  choosePick(it, cx) {
+    this.pick = null;
+    this.focusKeys(cx);
+    if (!it.on) it.run(cx);
+    cx.notify();
+  }
+
+  sendComment(cx) {
+    const is = this.cur;
+    const body = this.comment.value().trim();
+    if (!body) return this.say("Write the comment first.", cx, true);
+    if (this.busy) return;
+    this.busy = `Sending your comment on ${is.identifier}…`;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await this.linear({ op: "comment", issue: is.id, body });
+        // Only what was sent goes: a failed send, or more typed meanwhile, stays.
+        if (this.cur?.id === is.id && this.comment.value().trim() === body) this.comment.set_value("");
+        else if (this.drafts[is.id]?.trim() === body) delete this.drafts[is.id];
+        this.busy = "";
+        this.say(res.note, cx);
+        if (this.cur?.id === is.id) this.loadDetail(cx);
+      } catch (e) {
+        this.busy = "";
+        this.say(String(e?.message ?? e), cx, true);
+      }
+    });
+  }
+
+  // The issue's title and description, as fields in place of the text; the
+  // focus in the one clicked.
+  startEdit(cx, field = "desc") {
     const d = this.detail;
     if (!d) return this.say("Still loading…", cx);
-    const items = d.states.map((s) => ({
-      label: s.name,
-      icon: stateIcon(s),
-      color: s.color,
-      run: (cx) => {
-        if (s.id === d.issue.state.id) return;
-        this.busy = `Moving ${d.issue.identifier} to ${s.name}…`;
-        cx.notify();
-        cx.spawn(async (cx) => {
-          try {
-            const res = await this.linear({ op: "set-state", issue: d.issue.id, state: s.id });
-            this.say(res.note, cx);
-          } catch (e) {
-            this.say(String(e?.message ?? e), cx, true);
-          }
-          this.busy = "";
-          this.loadDetail(cx);
-          this.loadAll(cx);
-        });
-      },
-    }));
-    this.menu = { title: `Move ${d.issue.identifier} to`, items, at: Math.max(0, d.states.findIndex((s) => s.id === d.issue.state.id)) };
+    const title = InputState.new({ placeholder: "Title", value: this.cur.title ?? "" });
+    const desc = TextareaState.new({ placeholder: "Description (Markdown)", value: d.description ?? "", rows: 16 });
+    title.on("focus", () => (this.formField = "title"));
+    desc.on("focus", () => (this.formField = "desc"));
+    title.on("submit", (_e, cx) => this.saveEdit(cx));
+    this.edit = { id: this.cur.id, title, desc, base: d.description ?? "" };
+    this.menu = this.pick = null;
+    cx.timer.after(30, () => (field === "title" ? title : desc).focus());
     cx.notify();
+  }
+
+  saveEdit(cx) {
+    const ed = this.edit;
+    if (!ed || this.busy) return;
+    const title = ed.title.value().trim();
+    if (!title) return this.say("An issue needs a title.", cx, true);
+    const edit = {};
+    if (title !== (this.cur.title ?? "")) edit.title = title;
+    if (ed.desc.value() !== ed.base) Object.assign(edit, { description: ed.desc.value(), base: ed.base });
+    if (!Object.keys(edit).length) return this.escape(cx);
+    this.busy = `Saving ${this.cur.identifier}…`;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await this.linear({ op: "update", issue: ed.id, edit });
+        // The fields stay open on an error: what was typed is not lost.
+        if (this.edit === ed) this.edit = null;
+        this.busy = "";
+        this.say(res.note, cx);
+        if (this.cur?.id === ed.id) {
+          this.loadDetail(cx);
+          this.focusKeys(cx);
+        }
+        this.loadAll(cx);
+      } catch (e) {
+        this.busy = "";
+        this.say(String(e?.message ?? e), cx, true);
+      }
+    });
   }
 
   // An issue's pull request (Linear's GitHub integration links them): on
@@ -766,6 +978,29 @@ export default class Linear extends View {
     if (this.demo) return null;
     const s = spaces().find((s) => s.branch === branch);
     return s ? { path: place(s), machine: s.machine ?? null } : null;
+  }
+
+  // Forgets remembered worktrees removed outside the mod, asking each machine
+  // once, in the background. Only a sure "gone" forgets one: a machine that
+  // can't be reached, or an older herdr-linear without the request, keeps them.
+  checkTrees(cx, branches = Object.keys(this.trees)) {
+    if (this.demo) return;
+    const on = new Map();
+    for (const b of branches) {
+      const t = this.trees[b];
+      if (t) on.set(t.machine ?? null, [...(on.get(t.machine ?? null) ?? []), [b, t]]);
+    }
+    for (const [machine, asked] of on) {
+      cx.spawn(async (cx) => {
+        const res = await ask({ op: "check-worktrees", paths: asked.map(([, t]) => t.path) }, machine).catch(() => null);
+        // An entry made again while this was asked is a new object: kept.
+        const gone = asked.filter(([b, t]) => this.trees[b] === t && res?.gone?.includes(t.path));
+        if (this.demo || !gone.length) return;
+        for (const [b] of gone) delete this.trees[b];
+        localStorage.setItem("trees", JSON.stringify(this.trees));
+        cx.notify();
+      });
+    }
   }
 
   // Opens the worktree for an issue (or a project), made if there's none, in
@@ -1004,6 +1239,7 @@ export default class Linear extends View {
 
   issueKey(k, cx) {
     if (this.menu) return this.menuKey(k, cx);
+    if (this.pick) return this.pickKey(k, cx);
     const is = this.cur;
     switch (k) {
       case "left":
@@ -1017,7 +1253,14 @@ export default class Linear extends View {
         this.worktree(cx, true);
         break;
       case "c":
-        this.statusMenu(cx);
+      case "a":
+      case "p":
+      case "j":
+      case "d":
+        this.openPick({ c: "state", a: "assignee", p: "priority", j: "project", d: "due" }[k], cx);
+        break;
+      case "e":
+        this.startEdit(cx);
         break;
       case "n":
         this.create(cx);
@@ -1307,6 +1550,50 @@ export default class Linear extends View {
     return tb.short ?? tb.label;
   }
 
+  // A field's value as a button: a click opens its options under it.
+  pickable(o, id, kids, trigger = null) {
+    const p = this.pick?.id === id ? this.pick : null;
+    trigger ??= h_flex().id(`pk-${id}`).flex_none().min_h(bx(24)).px(6).gap(6).items_center().rounded(6).cursor_pointer()
+      .when(Boolean(p), (el) => el.bg(o.raised)).hover((s) => s.bg(o.raised))
+      .on_click((_e, cx) => this.openPick(id, cx))
+      .children(kids.filter(Boolean));
+    return Popup.new(`pp-${id}`, trigger).anchor("top_left").when(Boolean(p), (el) => el.content(this.pickList(o, p)));
+  }
+
+  pickList(o, p) {
+    const items = this.pickItems(p, o);
+    const input = p.input && h_flex().h(bx(30)).px(8).gap(6).items_center().rounded(6).bg(o.sunk).border_1().border_color(o.line)
+      .child(icon(p.id === "due" ? "calendar" : "search", o.dim, 12))
+      .child(Input.new(p.input).flex_1().h_full().text_size(tx(12.5)).text_color(o.fg));
+    const empty = p.id === "assignee" && !this.members[this.cur.teamId] ? "Loading…" : items.length ? "" : "Nothing matches.";
+    return v_flex().w(bx(280)).p(6).gap(2).rounded(8).border_1().border_color(o.line).bg(o.surface).shadow_md()
+      .on_mouse_down_out((_e, cx) => {
+        this.pickClosed = { id: p.id, at: Date.now() };
+        this.pick = null;
+        // Its field had the keyboard: back to the screen's, unless the press was in another field.
+        if (p.input) cx.timer.after(30, () => this.typing || this.edit || this.keys.focus());
+        cx.notify();
+      })
+      // Its field holds the keyboard: ↑ ↓ reach here first.
+      .on_key_down((e, cx) => {
+        if (!this.pickKey(e.keystroke, cx)) return;
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .when(Boolean(input) && p.id !== "due", (el) => el.child(input))
+      .children(items.slice(0, PICK_MAX).map((it, i) => h_flex().id(`pk-${p.id}-${i}`).h(bx(28)).px(8).gap(8).items_center().rounded(5).cursor_pointer()
+        .when(i === p.at, (el) => el.bg(tint(o.accent, 0.16)))
+        .when(i !== p.at, (el) => el.hover((s) => s.bg(o.raised)))
+        .on_click((_e, cx) => this.choosePick(it, cx))
+        .child(it.icon ? icon(it.icon, it.color ?? o.muted, 12) : div().w(bx(12)))
+        .child(div().flex_1().min_w(0).truncate().text_size(tx(12.5)).text_color(o.fg).child(it.label))
+        .when(Boolean(it.hint), (el) => el.child(div().flex_none().font_family(MONO).text_size(tx(11)).text_color(o.dim).child(it.hint ?? "")))
+        .when(Boolean(it.on), (el) => el.child(icon("check", o.accent, 12)))))
+      .when(items.length > PICK_MAX, (el) => el.child(div().px(8).py(4).text_size(tx(11.5)).text_color(o.dim).child(`${items.length - PICK_MAX} more: type to narrow them`)))
+      .when(Boolean(empty), (el) => el.child(div().px(8).py(4).text_size(tx(12)).text_color(o.dim).child(empty)))
+      .when(p.id === "due", (el) => el.child(input));
+  }
+
   // An issue's screen.
   issueView(o) {
     const is = this.cur;
@@ -1316,22 +1603,34 @@ export default class Linear extends View {
     const ag = this.agentsOf(is);
     const prio = priorityIcon(is.priority);
     const canStart = d && !d.startWhy && is.state?.type !== "started";
+    const ed = this.edit;
+    const box = (el) => h_flex().flex_none().px(12).rounded(8).border_1().border_color(o.line).bg(o.sunk).child(el);
+    const button = (id, label, fn, main = true) => h_flex().id(id).flex_none().h(bx(28)).px(12).items_center().rounded(7).cursor_pointer().hover((s) => s.opacity(0.85))
+      .when(main, (el) => el.bg(o.accent)).when(!main, (el) => el.border_1().border_color(o.line))
+      .on_click((_e, cx) => fn(cx))
+      .child(div().text_size(tx(12.5)).font_semibold().text_color(main ? o.surface : o.fg).child(label));
+    const none = (text) => div().text_color(o.dim).child(text);
+    // Other people's text: drawn as Markdown, never as HTML.
+    const md = (id, text) => TextView.markdown(id, text).selectable(true).raw_html(false).text_size(tx(13)).text_color(o.muted).on_link_click((url, cx) => this.open(url, cx));
+    const comments = d?.comments ?? [];
     return v_flex().flex_1().min_h(0).gap(10)
       .child(
         h_flex().flex_none().gap(10).items_center()
           .child(this.backButton(o, this.fromLabel()))
-          .when(Boolean(is.state), (el) => el.child(chip(o, "state", [icon(stateIcon(is.state), color, 12), is.state.name], { color, click: (cx) => this.statusMenu(cx) })))
+          .when(Boolean(is.state), (el) => el.child(this.pickable(o, "state", null, chip(o, "state", [icon(stateIcon(is.state), color, 12), is.state.name], { color, click: (cx) => this.openPick("state", cx) }))))
           .child(div().font_family(MONO).text_size(tx(12.5)).text_color(o.muted).child(is.identifier))
           .child(div().text_size(tx(12.5)).text_color(o.dim).child(this.workspace()?.name ?? ""))
           .child(div().flex_1()),
       )
-      .child(div().flex_none().text_size(tx(17)).font_semibold().text_color(o.fg).line_height(1.35).child(is.title ?? ""))
-      .when(Boolean(d), (el) => el
-        .child(this.field(o, "Assignee", is.assignee ? [icon("person", o.dim, 13), div().text_color(o.fg).child(is.mine ? `${is.assignee} (you)` : is.assignee)] : div().text_color(o.dim).child("unassigned")))
-        .child(this.field(o, "Priority", [prio ? icon(prio, is.priority === 1 ? o.fix : o.muted, 13) : null, div().text_color(is.priority ? o.fg : o.dim).child(d.priorityLabel || PRIORITIES[is.priority])]))
-        .when(Boolean(is.project), (el) => el.child(this.field(o, "Project", chip(o, "proj", [icon("project", o.dim, 12), is.project?.name ?? ""]))))
+      .child(ed ? box(Input.new(ed.title).flex_1().h(bx(36)).text_size(tx(14)).text_color(o.fg))
+        : div().id("is-title").flex_none().text_size(tx(17)).font_semibold().text_color(o.fg).line_height(1.35).rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
+          .on_click((_e, cx) => this.startEdit(cx, "title")).child(is.title ?? ""))
+      .when(Boolean(d) && !ed, (el) => el
+        .child(this.field(o, "Assignee", this.pickable(o, "assignee", is.assignee ? [icon("person", o.dim, 13), div().text_color(o.fg).child(is.mine ? `${is.assignee} (you)` : is.assignee)] : [none("unassigned")])))
+        .child(this.field(o, "Priority", this.pickable(o, "priority", [prio ? icon(prio, is.priority === 1 ? o.fix : o.muted, 13) : null, div().text_color(is.priority ? o.fg : o.dim).child(d.priorityLabel || PRIORITIES[is.priority])])))
+        .child(this.field(o, "Project", this.pickable(o, "project", [is.project ? chip(o, "proj", [icon("project", o.dim, 12), is.project.name]) : none("none")])))
         .when(Boolean(d.cycle), (el) => el.child(this.field(o, "Cycle", div().text_color(o.fg).child(d.cycle ?? ""))))
-        .when(Boolean(d.dueDate), (el) => el.child(this.field(o, "Due", [icon("calendar", o.dim, 13), div().text_color(o.fg).child(d.dueDate ?? "")])))
+        .child(this.field(o, "Due", this.pickable(o, "due", d.dueDate ? [icon("calendar", o.dim, 13), div().text_color(o.fg).child(d.dueDate)] : [none("none")])))
         .when(d.labels.length > 0, (el) => el.child(this.field(o, "Labels", d.labels.map((l) => chip(o, `lb-${l.name}`, [div().w(7).h(7).rounded_full().bg(hue(o, l.color)), l.name])))))
         .when((d.prs ?? []).length > 0, (el) => el.child(this.field(o, "Pull requests", (d.prs ?? []).map((p, i) =>
           chip(o, `pr-${i}`, [icon("pr", o.accent, 12), `#${p.number}`, div().text_color(o.muted).child(p.title.length > 48 ? p.title.slice(0, 47) + "…" : p.title)], { color: o.accent, click: (cx) => this.openPR(p, cx) })))))
@@ -1347,7 +1646,7 @@ export default class Linear extends View {
           .child(h_flex().id("start-btn").flex_none().h(bx(26)).px(10).items_center().rounded(6).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
             .on_click((_e, cx) => this.worktree(cx, true))
             .child(div().text_size(tx(12)).font_semibold().text_color(o.surface).child("Start"))))))
-      .when(ag.length > 0, (el) => el.child(
+      .when(ag.length > 0 && !ed, (el) => el.child(
         v_flex().flex_none().gap(1)
           .child(div().px(2).pb(2).text_size(tx(10.5)).font_semibold().text_color(o.dim).child(`AGENTS ${ag.length}`))
           .children(ag.slice(0, 4).map((a, i) => h_flex().id(`ag-${i}`).h(bx(28)).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
@@ -1361,11 +1660,38 @@ export default class Linear extends View {
               .child(icon(a.machine ? "server" : "laptop", o.muted, 11)).child(div().child(a.machine ?? "this computer")))
             .child(div().flex_1())
             .child(div().flex_none().text_size(tx(11.5)).text_color(o.dim).child(a.status ?? ""))))))
-      .child(div().flex_none().h(1).bg(o.line))
-      .child(v_flex().id("is-body").h(bx(360)).min_h(0).flex_shrink(1).overflow_y_scrollbar().pr(6)
-        .child(d
-          ? TextView.markdown(`md-${is.id}`, d.description || "*No description.*").selectable(true).text_size(tx(13)).text_color(o.muted).on_link_click((url, cx) => this.open(url, cx))
-          : div().text_size(tx(12.8)).text_color(this.err ? o.fix : o.dim).child(this.err || "Loading…")));
+      .when(!ed, (el) => el.child(h_flex().flex_none().gap(8).items_center()
+        .child(div().flex_1().h(1).bg(o.line))
+        .when(Boolean(d), (el) => el.child(chip(o, "edit-desc", ["Edit"], { click: (cx) => this.startEdit(cx, "desc") })))))
+      .when(Boolean(ed), (el) => el
+        .child(div().flex_none().h(1).bg(o.line))
+        .child(box(Textarea.new(ed.desc).flex_1().min_w(0).py(8).text_size(tx(13)).text_color(o.fg)))
+        .child(h_flex().flex_none().gap(8).items_center()
+          .child(div().flex_1())
+          .child(button("cancel-btn", "Cancel", (cx) => this.escape(cx), false))
+          .child(button("save-btn", "Save", (cx) => this.saveEdit(cx)))))
+      // The description and the comments scroll together: in the popup, up to a
+      // height; in a pane or a tab, in all the room there is.
+      .when(!ed, (el) => el.child(v_flex().id("is-body").min_h(0).overflow_y_scrollbar().pr(6)
+        .when(Boolean(this.own.overlay), (el) => el.h(bx(360)).flex_shrink(1))
+        .when(!this.own.overlay, (el) => el.flex_1())
+        .child(!d ? div().text_size(tx(12.8)).text_color(this.err ? o.fix : o.dim).child(this.err || "Loading…")
+          : d.description ? md(`md-${is.id}`, d.description)
+          : div().id("no-desc").text_size(tx(13)).text_color(o.dim).cursor_pointer().hover((s) => s.text_color(o.muted))
+            .on_click((_e, cx) => this.startEdit(cx, "desc")).child("No description: click to write one."))
+        .when(comments.length > 0, (el) => el
+          .child(div().pt(16).pb(2).text_size(tx(10.5)).font_semibold().text_color(o.dim).child(`COMMENTS ${comments.length}`))
+          .children(comments.map((c) => v_flex().flex_none().gap(3).py(6)
+            .when(c.reply, (el) => el.ml(bx(18)).pl(10).border_l_1().border_color(o.line))
+            .child(h_flex().gap(8).items_center()
+              .child(icon("person", o.dim, 12))
+              .child(div().text_size(tx(12)).font_medium().text_color(o.fg).child(c.author))
+              .child(div().text_size(tx(11.5)).text_color(o.dim).child(ago(Date.parse(c.createdAt)))))
+            .child(md(`cm-${c.id}`, c.body)))))
+        .when(Boolean(d?.moreComments), (el) => el.child(div().py(4).text_size(tx(11.5)).text_color(o.dim).child("More comments are in Linear (o).")))))
+      .when(Boolean(d) && !ed, (el) => el.child(h_flex().flex_none().gap(8).items_end()
+        .child(box(Textarea.new(this.comment).flex_1().min_w(0).py(6).text_size(tx(13)).text_color(o.fg)).flex_1().min_w(0))
+        .child(button("send-btn", "Send", (cx) => this.sendComment(cx)))));
   }
 
   // A project's screen.
@@ -1453,14 +1779,18 @@ export default class Linear extends View {
 
   footer(o) {
     const k = (keys, label, fn, id) => key(o, keys, label, fn, id);
-    if (this.menu) {
-      return [k(["↑", "↓"], "choose", () => {}, "f-ch"), k(["enter"], "do it", (cx) => this.choose(this.menu.items[this.menu.at], cx), "f-go"), k(["esc"], "cancel", (cx) => this.escape(cx), "f-esc")];
+    if (this.menu || this.pick) {
+      return [k(["↑", "↓"], "choose", () => {}, "f-ch"), k(["enter"], "do it", (cx) => (this.menu ? this.choose(this.menu.items[this.menu.at], cx) : this.pickSubmit(cx)), "f-go"), k(["esc"], "cancel", (cx) => this.escape(cx), "f-esc")];
+    }
+    if (this.edit) {
+      return [k(["tab"], "title / description", () => {}, "f-tab"), k(["⌘", "enter"], "save", (cx) => this.saveEdit(cx), "f-go"), k(["esc"], "cancel", (cx) => this.escape(cx), "f-esc")];
     }
     if (this.screen === "issue") {
       return [
         k(["w"], "worktree", (cx) => this.worktree(cx, false), "f-w"),
         k(["s"], "start", (cx) => this.worktree(cx, true), "f-s"),
-        k(["c"], "status", (cx) => this.statusMenu(cx), "f-c"),
+        k(["c"], "status", (cx) => this.openPick("state", cx), "f-c"),
+        k(["e"], "edit", (cx) => this.startEdit(cx), "f-e"),
         k(["n"], "new issue", (cx) => this.create(cx), "f-n"),
         k(["o"], "Linear", (cx) => this.open(this.cur.url, cx), "f-o"),
         k(["y"], "copy key", (cx) => this.copy(this.cur.identifier, cx), "f-y"),
@@ -1540,7 +1870,10 @@ export default class Linear extends View {
       .on_key_down((e, cx) => {
         const k = e.keystroke;
         if (k === "escape") this.escape(cx);
-        else if (scr === "create") return;
+        else if (this.edit && (k === "cmd-enter" || k === "ctrl-enter")) this.saveEdit(cx);
+        else if (this.typing && scr === "issue" && (k === "cmd-enter" || k === "ctrl-enter")) this.sendComment(cx);
+        // The letters typed in a field aren't keys.
+        else if (scr === "create" || this.edit || (this.typing && scr === "issue")) return;
         else if (!(scr === "issue" ? this.issueKey(k, cx) : scr === "project" ? this.projectKey(k, cx) : this.menu ? this.menuKey(k, cx) : this.listKey(k, cx))) return;
         cx.stop_propagation();
         cx.notify();

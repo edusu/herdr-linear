@@ -37,8 +37,9 @@ const usage = `herdr-linear — Linear issues and projects in herdr
                    order, of {"key", "issue", "error"}. Answers are kept for a
                    minute; --force asks Linear again right away
   app JSON         what the Herdr app's Linear mod runs: one request (status,
-                   list, find, detail, project, set-state, check-start, start,
-                   teams, states, create, worktree, job) in, one JSON answer
+                   list, find, detail, project, set-state, update, comment,
+                   members, check-start, start, teams, states, create,
+                   worktree, check-worktrees, job) in, one JSON answer
                    out; the demo's data with "demo": true
   handoff JSON     (internal) open the popup this one was opened from, once
                    this one has closed

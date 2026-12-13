@@ -160,3 +160,24 @@ func TestStartIssueLeavesStartedAndOwnedIssuesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// What the mod leaves empty is cleared in Linear: sent as null, not "".
+func TestEditIssueClearsWithNull(t *testing.T) {
+	fakeStore(t, &tokens{AccessToken: "a", ExpiresAt: time.Now().Add(time.Hour)})
+	var raw map[string]json.RawMessage
+	fakeLinear(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Variables map[string]json.RawMessage `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.Unmarshal(body.Variables["input"], &raw)
+		reply(200, map[string]any{"data": map[string]any{"issueUpdate": map[string]any{"success": true}}})(w, r)
+	})
+	none, p := "", 2
+	if err := (&linearClient{}).editIssue(context.Background(), "issue-9", appEdit{Assignee: &none, DueDate: &none, Priority: &p}); err != nil {
+		t.Fatal(err)
+	}
+	if string(raw["assigneeId"]) != "null" || string(raw["dueDate"]) != "null" || string(raw["priority"]) != "2" || raw["projectId"] != nil || raw["title"] != nil {
+		t.Fatalf("input %s", raw)
+	}
+}

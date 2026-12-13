@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Edit an issue's title and description in the app.** `e`, a click on
+  the title, or *Edit* above the description turns them into fields;
+  `cmd+enter` or *Save* saves. The save is refused when the description
+  changed in Linear since it was opened, so nothing is overwritten, and a
+  failed save keeps what you typed.
+- **Change an issue's status, assignee, priority, project and due date** from
+  its screen: a click on one opens a dropdown of its choices (the team's
+  members and projects with a search; for a due date, today, tomorrow, in a
+  week, none, or a date typed), saved as soon as you choose. Keys too: `c`,
+  `a`, `p`, `j`, `d`. Project and due date show even when unset.
+- **Comments on an issue's screen,** under its description, oldest first,
+  replies under what they answer, and a field to send one (`cmd+enter` or
+  *Send*). Comments and descriptions are drawn as Markdown, never as HTML.
+- `herdr-linear app` has `update` (title, description, priority, assignee,
+  project, due date; `""` clears one), `comment` and `members` requests,
+  and `detail` answers with the issue's comments.
+- **A worktree removed outside the app is forgotten.** The app checks the
+  worktrees it made when it opens, every minute, and when an issue's or a
+  project's screen opens, and drops the *worktree* marker of one that's gone.
+  `w` on such an issue makes the worktree again instead of opening the
+  missing folder. `herdr-linear app` has a `check-worktrees` request.
+
 ## 0.14.5 - 2026-11-07
 
 - **The installer finds the Herdr app when it came from the .dmg.**

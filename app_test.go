@@ -59,6 +59,58 @@ func TestAppDemoKeepsWhatWasDone(t *testing.T) {
 	if d["issue"].(map[string]any)["state"].(map[string]any)["name"] != "In Progress" || len(d["states"].([]any)) != 7 {
 		t.Fatalf("after set-state: %v", d["issue"])
 	}
+	base := d["description"].(string)
+	req := func(desc, base string) string {
+		b, _ := json.Marshal(map[string]any{"op": "update", "demo": true, "issue": id, "edit": map[string]any{"title": " Renamed ", "description": desc, "base": base}})
+		return string(b)
+	}
+	if up := appRun(t, req("New *text*\nover two lines", base)); up["error"] != nil || up["issue"].(map[string]any)["title"] != "Renamed" {
+		t.Fatalf("update: %v", up)
+	}
+	if got := appRun(t, `{"op":"detail","demo":true,"issue":"`+id+`"}`)["description"]; got != "New *text*\nover two lines" {
+		t.Fatalf("after update: %q", got)
+	}
+	if res := appRun(t, req("Would overwrite", base)); res["error"] == nil {
+		t.Fatal("an update over a description that changed since should be refused")
+	}
+	if res := appRun(t, `{"op":"update","demo":true,"issue":"`+id+`","edit":{"title":"  "}}`); res["error"] == nil {
+		t.Fatal("an empty title should be refused")
+	}
+	// The other fields, set and then taken away ("" is none).
+	set := appRun(t, `{"op":"update","demo":true,"issue":"`+id+`","edit":{"priority":1,"assignee":"u-ada","project":"b27c","dueDate":"2026-12-31"}}`)
+	if is := set["issue"].(map[string]any); set["error"] != nil || is["priority"] != 1.0 || is["assigneeId"] != "u-ada" || is["project"].(map[string]any)["name"] != "Search 2.0" {
+		t.Fatalf("update fields: %v", set)
+	}
+	if d := appRun(t, `{"op":"detail","demo":true,"issue":"`+id+`"}`); d["dueDate"] != "2026-12-31" || d["priorityLabel"] != "Urgent" {
+		t.Fatalf("after update fields: %v %v", d["dueDate"], d["priorityLabel"])
+	}
+	cleared := appRun(t, `{"op":"update","demo":true,"issue":"`+id+`","edit":{"assignee":"","project":"","dueDate":""}}`)["issue"].(map[string]any)
+	if cleared["assignee"] != nil || cleared["project"] != nil || appRun(t, `{"op":"detail","demo":true,"issue":"`+id+`"}`)["dueDate"] != "" {
+		t.Fatalf("after clearing: %v", cleared)
+	}
+	for _, bad := range []string{`{"dueDate":"31/12/2026"}`, `{"priority":7}`, `{"assignee":"u-nobody"}`, `{}`} {
+		if res := appRun(t, `{"op":"update","demo":true,"issue":"`+id+`","edit":`+bad+`}`); res["error"] == nil {
+			t.Fatalf("%s should be refused", bad)
+		}
+	}
+	if ms := appRun(t, `{"op":"members","demo":true,"team":"t-hal"}`)["members"].([]any); len(ms) != 4 || ms[0].(map[string]any)["isMe"] != true {
+		t.Fatalf("members: %v", ms)
+	}
+	// Comments: oldest first, a reply under what it answers; a new one stays.
+	cs := appRun(t, `{"op":"detail","demo":true,"issue":"i-231"}`)["comments"].([]any)
+	if len(cs) != 3 || cs[1].(map[string]any)["reply"] != true || cs[2].(map[string]any)["author"] != "Tomás Eriksen" {
+		t.Fatalf("comments: %v", cs)
+	}
+	if res := appRun(t, `{"op":"comment","demo":true,"issue":"i-231","body":" Done in **v2** "}`); res["error"] != nil {
+		t.Fatalf("comment: %v", res)
+	}
+	cs = appRun(t, `{"op":"detail","demo":true,"issue":"i-231"}`)["comments"].([]any)
+	if last := cs[len(cs)-1].(map[string]any); len(cs) != 4 || last["body"] != "Done in **v2**" || last["author"] != "Sam Rivera" || last["reply"] != false {
+		t.Fatalf("after comment: %v", cs)
+	}
+	if res := appRun(t, `{"op":"comment","demo":true,"issue":"i-231","body":"  "}`); res["error"] == nil {
+		t.Fatal("an empty comment should be refused")
+	}
 	made := appRun(t, `{"op":"create","demo":true,"new":{"team":"t-hal","title":"Widgets show the last note","assignToMe":true}}`)
 	key := made["issue"].(map[string]any)["identifier"].(string)
 	recent := appRun(t, `{"op":"list","tab":"recent","demo":true}`)["issues"].([]any)
@@ -133,6 +185,32 @@ func shell(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// check-worktrees names only the paths that surely aren't worktrees: a
+// removed one and a plain folder, never one that's there.
+func TestAppCheckWorktrees(t *testing.T) {
+	root := exactRepoFixture(t)
+	repo := initExactRepo(t, root, "notes")
+	kept, removed, plain := filepath.Join(root, "kept"), filepath.Join(root, "removed"), filepath.Join(root, "plain")
+	shell(t, repo, "git", "worktree", "add", "-q", "-b", "kept", kept)
+	shell(t, repo, "git", "worktree", "add", "-q", "-b", "removed", removed)
+	shell(t, repo, "git", "worktree", "remove", removed)
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]any{"op": "check-worktrees", "paths": []string{kept, removed, plain}})
+	var out bytes.Buffer
+	if err := runApp(context.Background(), config{}, []string{string(data)}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Gone []string }
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{removed, plain}; strings.Join(got.Gone, "|") != strings.Join(want, "|") {
+		t.Fatalf("gone %q, want %q", got.Gone, want)
+	}
+}
+
 // The app's worktrees go where its own worktree mod puts them, on the
 // issue's branch from the base; a second ask finds the first; outside a
 // repo, it says how to give it one.
@@ -186,6 +264,13 @@ func TestAppWorktree(t *testing.T) {
 	_, err = appWorktree(ctx, cfg, appTree{Branch: "x", TeamKey: "OPS"}, []string{root}, "")
 	if e := appError(err); e["noRepo"] != true {
 		t.Fatalf("no repo: %v", e)
+	}
+	// Its folder deleted outside git: made again, not answered with the missing path.
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := appWorktree(ctx, cfg, tr, []string{repo}, ""); err != nil || again.(map[string]any)["created"] != true {
+		t.Fatalf("after its folder went: %v %v", again, err)
 	}
 	if err := removeAppWorktree(ctx, path); err != nil {
 		t.Fatal(err)

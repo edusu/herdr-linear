@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // demoSource is a fictional Linear workspace ("Halcyon", a notes app) held in
@@ -22,6 +23,7 @@ type demoSource struct {
 	projDetails map[string]*projectDetail
 	trees       map[string]bool // branches with a worktree
 	created     []string        // ids of the issues you created, newest first
+	comments    map[string][]comment
 }
 
 // demoDoneMsg reports a worktree action the demo only pretended to do.
@@ -38,6 +40,7 @@ var (
 	demoTomas  = &person{ID: "u-tomas", Name: "Tomás Eriksen"}
 	demoAda    = &person{ID: "u-ada", Name: "Ada Okafor"}
 	demoTeamID = "t-hal"
+	demoPeople = []*person{demoMe, demoPriya, demoTomas, demoAda}
 )
 
 func demoStates() []workflowState {
@@ -58,6 +61,7 @@ func newDemoSource() *demoSource {
 		details:     map[string]*issueDetail{},
 		projDetails: map[string]*projectDetail{},
 		trees:       map[string]bool{},
+		comments:    map[string][]comment{},
 	}
 	state := func(id string) workflowState {
 		for _, s := range demoStates() {
@@ -156,6 +160,20 @@ func newDemoSource() *demoSource {
 			"keep both and show the **conflict banner** (HAL-219).\n\n" +
 			"| Case | Result |\n|---|---|\n| Different paragraphs | Merged silently |\n| Same paragraph | Both kept, banner shown |\n| Delete vs edit | Edit wins |",
 	}
+	say := func(issueID, id, who, at, body, parent string) {
+		c := comment{ID: id, Body: body, CreatedAt: at, User: &author{DisplayName: who}}
+		if parent != "" {
+			c.Parent = &struct {
+				ID string `json:"id"`
+			}{parent}
+		}
+		d.comments[issueID] = append(d.comments[issueID], c)
+	}
+	say("i-231", "c-1", demoPriya.Name, "2026-09-18T09:12:00Z", "Tags have the same problem: `resume` doesn't find **#résumé**.", "")
+	say("i-231", "c-2", demoMe.Name, "2026-09-18T10:40:00Z", "Titles first; tags can follow in HAL-171.", "c-1")
+	say("i-231", "c-3", demoTomas.Name, "2026-09-19T15:05:00Z", "The reindex took 40 s on my 12k-note library. Fine in the background.", "")
+	say("i-212", "c-4", demoAda.Name, "2026-09-20T08:30:00Z", "Banner copy is in [the doc](https://linear.app/halcyon/document/conflict-banner).", "")
+
 	d.projDetails["a1f3"] = &projectDetail{
 		Lead: demoMe, StartDate: "2026-08-04",
 		Content: "## Why\n\nPeople write on planes and in basements. Today an edit made offline can be lost when two devices disagree.\n\n" +
@@ -236,13 +254,17 @@ func (d *demoSource) issueDetail(_ context.Context, id string) (*issueDetail, er
 	if det, ok := d.details[id]; ok {
 		return det, nil
 	}
+	return d.newDetail(id), nil
+}
+
+func (d *demoSource) newDetail(id string) *issueDetail {
 	det := &issueDetail{Description: "A demo issue. The real picker shows its Linear description here, rendered as Markdown."}
 	for _, is := range d.issues {
 		if is.ID == id {
-			det.PriorityLabel = []string{"No priority", "Urgent", "High", "Medium", "Low"}[is.Priority]
+			det.PriorityLabel = priorityNames[is.Priority]
 		}
 	}
-	return det, nil
+	return det
 }
 
 func (d *demoSource) projectDetail(_ context.Context, id string) (*projectDetail, error) {
@@ -283,6 +305,83 @@ func (d *demoSource) setStateLocked(issueID, stateID string) error {
 		return errors.New("no such state")
 	}
 	return errors.New("no such issue")
+}
+
+func (d *demoSource) editIssue(_ context.Context, issueID string, e appEdit) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var who *person
+	var proj *projectRef
+	for _, p := range demoPeople {
+		if e.Assignee != nil && p.ID == *e.Assignee {
+			who = p
+		}
+	}
+	for _, p := range d.projs {
+		if e.Project != nil && p.ID == *e.Project {
+			proj = &projectRef{ID: p.ID, Name: p.Name}
+		}
+	}
+	if (e.Assignee != nil && *e.Assignee != "" && who == nil) || (e.Project != nil && *e.Project != "" && proj == nil) {
+		return errors.New("no such user or project")
+	}
+	for i := range d.issues {
+		is := &d.issues[i]
+		if is.ID != issueID {
+			continue
+		}
+		det := d.details[issueID]
+		if det == nil {
+			det = d.newDetail(issueID)
+			d.details[issueID] = det
+		}
+		if e.Title != nil {
+			is.Title = *e.Title
+		}
+		if e.Description != nil {
+			det.Description = *e.Description
+		}
+		if e.Priority != nil {
+			is.Priority, det.PriorityLabel = *e.Priority, priorityNames[*e.Priority]
+		}
+		if e.Assignee != nil {
+			is.Assignee = who
+		}
+		if e.Project != nil {
+			is.Project = proj
+		}
+		if e.DueDate != nil {
+			det.DueDate = *e.DueDate
+		}
+		return nil
+	}
+	return errors.New("no such issue")
+}
+
+func (d *demoSource) teamMembers(context.Context, string) ([]person, error) {
+	out := []person{}
+	for _, p := range demoPeople {
+		out = append(out, *p)
+	}
+	return out, nil
+}
+
+func (d *demoSource) issueComments(_ context.Context, issueID string) ([]comment, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]comment(nil), d.comments[issueID]...), false, nil
+}
+
+func (d *demoSource) addComment(_ context.Context, issueID, body string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := 0
+	for _, cs := range d.comments {
+		n += len(cs)
+	}
+	d.comments[issueID] = append(d.comments[issueID], comment{ID: fmt.Sprintf("c-%d", n+1), Body: body,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339), User: &author{DisplayName: demoMe.Name}})
+	return nil
 }
 
 func (d *demoSource) freshIssue(_ context.Context, id string) (issue, error) {
