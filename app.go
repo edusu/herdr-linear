@@ -37,19 +37,21 @@ type appRequest struct {
 	Project   string `json:"project,omitempty"`   // list project, project: its id
 	Issue     string `json:"issue,omitempty"`     // detail, set-state, check-start, start: its id
 	Key       string `json:"key,omitempty"`       // find: "ENG-142", or a number
-	Query     string `json:"query,omitempty"`     // search: the words
+	Query     string `json:"query,omitempty"`     // search: the words; graphql: the document
 	State     string `json:"state,omitempty"`     // set-state: the state's id
 	Team      string `json:"team,omitempty"`      // states: the team's id
 	// start: what the worktree was made for, to check it still is.
-	Branch  string   `json:"branch,omitempty"`
-	TeamKey string   `json:"teamKey,omitempty"`
-	New     *appNew  `json:"new,omitempty"`    // create
-	Target  *appTree `json:"target,omitempty"` // worktree
-	Repo    string   `json:"repo,omitempty"`   // worktree: exact absolute base checkout; overrides config and dirs
-	Dirs    []string `json:"dirs,omitempty"`   // worktree: where you are (the shown space's folder)
-	Path    string   `json:"path,omitempty"`   // unworktree
-	BG      bool     `json:"bg,omitempty"`
-	Job     string   `json:"job,omitempty"`
+	Branch    string         `json:"branch,omitempty"`
+	TeamKey   string         `json:"teamKey,omitempty"`
+	New       *appNew        `json:"new,omitempty"`       // create
+	Target    *appTree       `json:"target,omitempty"`    // worktree
+	Repo      string         `json:"repo,omitempty"`      // worktree: exact absolute base checkout; overrides config and dirs
+	Dirs      []string       `json:"dirs,omitempty"`      // worktree: where you are (the shown space's folder)
+	Path      string         `json:"path,omitempty"`      // unworktree
+	Variables map[string]any `json:"variables,omitempty"` // graphql
+	Write     bool           `json:"write,omitempty"`     // graphql: allows a mutation
+	BG        bool           `json:"bg,omitempty"`
+	Job       string         `json:"job,omitempty"`
 	// The mod's own settings (its mod.json), over this machine's config.json.
 	Settings *config `json:"settings,omitempty"`
 }
@@ -239,6 +241,12 @@ func appAnswer(ctx context.Context, cfg config, req appRequest) (any, error) {
 		return v, nil
 	}
 	switch req.Op {
+	case "graphql":
+		c, ok := src.(*linearClient)
+		if !ok {
+			return nil, errors.New("graphql needs a real workspace")
+		}
+		return appGraphQL(ctx, c, req)
 	case "list":
 		var is []issue
 		switch req.Tab {

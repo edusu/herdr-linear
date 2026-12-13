@@ -796,7 +796,10 @@ states. For the sidebar labels: your teams' keys, and the identifier, title
 and status of the issues your branches are named for, which are kept in the
 plugin's state directory and shown by herdr. **What's written:** an issue's status, and its assignee when **start**
 claims an unowned issue; a new issue you create, and the files you attach to
-it, uploaded only when you create it. Nothing else is ever changed. While
+it, uploaded only when you create it. Nothing else is ever changed by the
+popup. `herdr-linear app` also answers `{"op": "graphql"}`, for an agent or
+a script of yours: it runs the GraphQL document you give it as you, and
+refuses a mutation unless the request says `"write": true`. While
 herdr-file-transfer chooses files, the new issue's form waits in
 `draft.json` in the state directory (`0600`), read back and removed as the
 popup opens again.
@@ -1046,6 +1049,9 @@ interface.
   last ones are kept (`lists.json`, below) and shown at once, marked
   *updating* until the fresh ones replace them, so the popup doesn't open on
   a spinner.
+- **Your own GraphQL**: `herdr-linear app '{"op": "graphql", "query": "{ viewer { id } }", "variables": {}}'`
+  answers `{"data": …}` or `{"error": …}`. A mutation or a subscription
+  needs `"write": true` as well.
 - **herdr**: its local socket API: `worktree.list`, `worktree.create` and
   `worktree.open` for worktrees, `plugin.pane.open` for the popup, and
   `pane.list` plus `agent.prompt` for the start hand-off.
@@ -1059,6 +1065,7 @@ interface.
 | `platform_*.go` | tokens in the keychain or keyring, browser, clipboard    |
 | `workspace.go`  | your workspaces, and which repo goes with which          |
 | `linear.go`     | GraphQL queries and mutations                            |
+| `graphql.go`    | the `graphql` request: your own document, writes guarded |
 | `herdr.go`      | herdr socket client                                      |
 | `worktree.go`   | repo and branch choice, worktree open/create, kickoff    |
 | `tui.go`        | the list, tabs, filter and layout                        |
