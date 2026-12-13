@@ -79,7 +79,7 @@ func todo(id string) issue {
 
 func startWith(r *startRig, src fakeLinearSource, loaded issue) actionDoneMsg {
 	src.calls = &r.calls
-	return doWorktree(context.Background(), config{StartPrompt: new("/ticket {identifier}")}, src, "/repo", issueTarget(loaded), &loaded, true)
+	return doWorktree(context.Background(), config{StartPrompt: new("/linear-ticket {identifier}")}, src, "/repo", issueTarget(loaded), &loaded, true)
 }
 
 func TestStartOrderWorktreeBeforeLinearBeforePrompt(t *testing.T) {
@@ -91,7 +91,7 @@ func TestStartOrderWorktreeBeforeLinearBeforePrompt(t *testing.T) {
 	if got := strings.Join(r.calls, " "); got != "fresh worktree:b-ENG-1 fresh linear:Todo prompt:w9:p1" {
 		t.Fatalf("order: %s", got)
 	}
-	if r.prompt != "/ticket ENG-1" {
+	if r.prompt != "/linear-ticket ENG-1" {
 		t.Fatalf("prompt %q", r.prompt)
 	}
 }

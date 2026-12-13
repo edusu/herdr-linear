@@ -555,7 +555,7 @@ func appWorktree(ctx context.Context, cfg config, t appTree, dirs []string, expl
 }
 
 // appPrompt is start's first message to the worktree's agent, as the
-// popup's: the project's, or /ticket where Claude Code has one.
+// popup's: the project's, or /linear-ticket where Claude Code has one.
 func appPrompt(cfg config, t appTree, dirs ...string) string {
 	if t.Project != "" {
 		return projectStartPrompt(cfg, project{Name: t.Project, URL: t.URL})

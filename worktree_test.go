@@ -75,7 +75,7 @@ func TestRepoForPrefersConfiguredTeamRepo(t *testing.T) {
 func TestExpandPrompt(t *testing.T) {
 	is := mkIssue("HAL-7", "started", "", 0, 0)
 	is.URL = "https://linear.app/x/issue/HAL-7"
-	if got := expandPrompt("/ticket {identifier} {url}", is); got != "/ticket HAL-7 https://linear.app/x/issue/HAL-7" {
+	if got := expandPrompt("/linear-ticket {identifier} {url}", is); got != "/linear-ticket HAL-7 https://linear.app/x/issue/HAL-7" {
 		t.Fatal(got)
 	}
 }
@@ -124,28 +124,28 @@ func TestStartPromptUsesTicketOnlyWhereItExists(t *testing.T) {
 
 	plain := startPrompt(config{}, is, worktree, repo)
 	if plain != "Work on the Linear issue ENG-7: https://linear.app/a/issue/ENG-7" {
-		t.Fatalf("no /ticket anywhere: %q", plain)
+		t.Fatalf("no /linear-ticket anywhere: %q", plain)
 	}
 	if strings.Contains(plain, is.Title) {
 		t.Error("the title went into the prompt")
 	}
 
 	for _, c := range []struct{ root, rel string }{
-		{repo, ".claude/skills/ticket/SKILL.md"},
-		{worktree, ".claude/commands/ticket.md"},
-		{home, ".claude/skills/ticket/SKILL.md"},
+		{repo, ".claude/skills/linear-ticket/SKILL.md"},
+		{worktree, ".claude/commands/linear-ticket.md"},
+		{home, ".claude/skills/linear-ticket/SKILL.md"},
 	} {
 		t.Run(c.rel, func(t *testing.T) {
 			put(c.root, c.rel)
 			defer os.RemoveAll(filepath.Join(c.root, ".claude"))
-			if got := startPrompt(config{}, is, worktree, repo); got != "/ticket ENG-7" {
+			if got := startPrompt(config{}, is, worktree, repo); got != "/linear-ticket ENG-7" {
 				t.Fatalf("got %q", got)
 			}
 		})
 	}
 
 	// A skill directory without its SKILL.md isn't a skill.
-	if err := os.MkdirAll(filepath.Join(repo, ".claude/skills/ticket"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, ".claude/skills/linear-ticket"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if got := startPrompt(config{}, is, worktree, repo); got != plain {
@@ -154,9 +154,9 @@ func TestStartPromptUsesTicketOnlyWhereItExists(t *testing.T) {
 
 	// CLAUDE_CONFIG_DIR is where your own config is, when it's set.
 	cc := t.TempDir()
-	put(cc, "commands/ticket.md")
+	put(cc, "commands/linear-ticket.md")
 	t.Setenv("CLAUDE_CONFIG_DIR", cc)
-	if got := startPrompt(config{}, is, worktree, repo); got != "/ticket ENG-7" {
+	if got := startPrompt(config{}, is, worktree, repo); got != "/linear-ticket ENG-7" {
 		t.Errorf("CLAUDE_CONFIG_DIR: %q", got)
 	}
 

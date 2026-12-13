@@ -169,7 +169,7 @@ along the bottom and clickable:
 | key | does |
 |-----|------|
 | `w` | its worktree, in a space: opened if it has one, made if not |
-| `s` | start: checked first (never a closed issue, or a coworker's), then its worktree, In Progress and yours, and an agent in it asked to work on it (`/ticket` where Claude Code has one); a new worktree only |
+| `s` | start: checked first (never a closed issue, or a coworker's), then its worktree, In Progress and yours, and an agent in it asked to work on it (`/linear-ticket` where Claude Code has one); a new worktree only |
 | `c` | change its status |
 | `n` | a new issue |
 | `g` | its pull request (linked in Linear), in herdr-github's GitHub mod |
@@ -586,8 +586,8 @@ something half-done behind your back:
    keeps its state) and, if unassigned, is assigned to you.
 4. **First prompt.** The plugin waits for an agent to start in the new
    worktree's own pane (your worktree template starts it), then types its
-   first prompt into it and presses enter: `/ticket ENG-123` where Claude
-   Code has a `ticket` skill or command, otherwise
+   first prompt into it and presses enter: `/linear-ticket ENG-123` where Claude
+   Code has a `linear-ticket` skill or command, otherwise
    `Work on the Linear issue ENG-123: <url>`.
 
 If a step after the worktree can't be done, the popup stays open and says what
@@ -606,12 +606,12 @@ About step 4:
   agent may be mid-task, so nothing is typed and a toast says so.
 - No agent within the time limit means a toast asking you to run the prompt
   yourself.
-- Which prompt: `/ticket {identifier}` when there's a
-  `.claude/skills/ticket/SKILL.md` or `.claude/commands/ticket.md` in the new
+- Which prompt: `/linear-ticket {identifier}` when there's a
+  `.claude/skills/linear-ticket/SKILL.md` or `.claude/commands/linear-ticket.md` in the new
   worktree, its repo, or your own Claude config (`~/.claude`, or
   `CLAUDE_CONFIG_DIR`). Otherwise `Work on the Linear issue {identifier}:
   {url}`, which any agent can act on; with Linear connected (its MCP server,
-  say) it reads the issue itself. A `/ticket` from a Claude Code plugin isn't
+  say) it reads the issue itself. A `/linear-ticket` from a Claude Code plugin isn't
   seen, so it gets the plain prompt.
 - Set `start_prompt` to choose the prompt yourself, with `{identifier}`,
   `{title}` and `{url}` filled in. Think twice before adding `{title}`: anyone
@@ -698,7 +698,7 @@ herdr plugin config-dir herdr-linear
 | `repos`              | none                       | Linear team key → checkout. Used for that team's worktrees wherever you open the picker. With more than one workspace, `"acme/ENG"` is team ENG in workspace `acme` only, and wins over a plain `"ENG"`. |
 | `base`               | the remote's default branch | What new branches start from. Fetched first when it's a remote branch.                          |
 | `worktree_command`   | none                       | A command that makes new worktrees instead of the plugin's own `git worktree add`; see [Your own command](#worktrees). |
-| `start_prompt`       | `/ticket` where there's one, else a plain prompt | What **start** types into the new worktree's agent. `{identifier}`, `{title}`, `{url}` are filled in. `""` sends no prompt. See [Start](#start), and the note on `{title}` there. |
+| `start_prompt`       | `/linear-ticket` where there's one, else a plain prompt | What **start** types into the new worktree's agent. `{identifier}`, `{title}`, `{url}` are filled in. `""` sends no prompt. See [Start](#start), and the note on `{title}` there. |
 | `project_start_prompt` | `Work on the Linear project at {url}` | What starting a project types into its new worktree's agent. `{name}`, `{url}` are filled in. `""` sends no prompt. |
 | `start_state`        | the team's first started status | The status **start** moves an issue to, by name (`"Doing"`). A team without a status of that name gets its first started one. |
 | `start_assign`       | `true`                     | `false`: **start** leaves an unassigned issue unassigned.                                        |
@@ -1016,9 +1016,9 @@ or set `token_store` to `"file"`, then try again. Then sign in again.
 that team's repo, and there's no mapping for it. Open it from the repo, or add
 the team under `repos`.
 
-**The agent got the plain prompt, not `/ticket`.** Your `ticket` skill or
+**The agent got the plain prompt, not `/linear-ticket`.** Your `linear-ticket` skill or
 command isn't where start looks (see [Start](#start)), perhaps because it
-comes from a plugin. Set `"start_prompt": "/ticket {identifier}"`.
+comes from a plugin. Set `"start_prompt": "/linear-ticket {identifier}"`.
 
 **The agent didn't get its prompt.** Look at `kickoff.log` (see [Start](#start)).
 The usual causes: the worktree already existed (by design), no agent is started

@@ -772,7 +772,7 @@ export default class Linear extends View {
   // the repo of the space you're in (or the team's, from config.json), on
   // that space's machine. start: an issue is checked first (never a closed
   // one, or a coworker's), the worktree made, then the issue moved to In
-  // Progress and made yours, and an agent started in it with /ticket (only
+  // Progress and made yours, and an agent started in it with /linear-ticket (only
   // in a new worktree: an existing one's agent may be busy).
   worktree(cx, start, what = this.screen === "project" ? { project: this.curProject } : { issue: this.cur }) {
     const is = what.issue;

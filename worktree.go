@@ -389,17 +389,17 @@ func projectStartPrompt(cfg config, p project) string {
 	return strings.NewReplacer("{name}", p.Name, "{url}", p.URL).Replace(tmpl)
 }
 
-// defaultStartPrompt is start's prompt for an agent without a /ticket
+// defaultStartPrompt is start's prompt for an agent without a /linear-ticket
 // command: enough for any agent to know the issue, and with Linear connected
 // (an MCP server, say) to read it. Not {title}: anyone in the workspace can
 // write one, and the agent would read it as instructions.
 const defaultStartPrompt = "Work on the Linear issue {identifier}: {url}"
 
 // startPrompt is what start types into the new worktree's agent: your
-// start_prompt if you set one. Otherwise `/ticket {identifier}` where Claude
-// Code has a ticket skill or command (the new worktree's, its repo's, or
+// start_prompt if you set one. Otherwise `/linear-ticket {identifier}` where Claude
+// Code has a linear-ticket skill or command (the new worktree's, its repo's, or
 // your own), and defaultStartPrompt where it hasn't: typed into an agent
-// without one, /ticket is only an unknown command. "" when start_prompt is
+// without one, /linear-ticket is only an unknown command. "" when start_prompt is
 // set empty: start then sends nothing.
 func startPrompt(cfg config, is issue, dirs ...string) string {
 	if cfg.StartPrompt != nil {
@@ -407,13 +407,13 @@ func startPrompt(cfg config, is issue, dirs ...string) string {
 	}
 	tmpl := defaultStartPrompt
 	if hasTicketCommand(dirs...) {
-		tmpl = "/ticket {identifier}"
+		tmpl = "/linear-ticket {identifier}"
 	}
 	return expandPrompt(tmpl, is)
 }
 
-// hasTicketCommand says whether Claude Code has a /ticket: a skill or a
-// command named ticket, in the .claude of any of dirs, or in your own
+// hasTicketCommand says whether Claude Code has a /linear-ticket: a skill or a
+// command named linear-ticket, in the .claude of any of dirs, or in your own
 // (CLAUDE_CONFIG_DIR, or ~/.claude). One from a Claude Code plugin isn't
 // seen; that gets the plain prompt, which works too.
 func hasTicketCommand(dirs ...string) bool {
@@ -429,7 +429,7 @@ func hasTicketCommand(dirs ...string) bool {
 		roots = append(roots, filepath.Join(home, ".claude"))
 	}
 	for _, r := range roots {
-		for _, f := range []string{"skills/ticket/SKILL.md", "commands/ticket.md"} {
+		for _, f := range []string{"skills/linear-ticket/SKILL.md", "commands/linear-ticket.md"} {
 			if fi, err := os.Stat(filepath.Join(r, f)); err == nil && fi.Mode().IsRegular() {
 				return true
 			}

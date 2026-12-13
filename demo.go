@@ -452,7 +452,7 @@ func (d *demoSource) worktree(t target, is *issue, start bool) demoDoneMsg {
 				}
 			}
 		}
-		msg.note = "Demo: would move " + is.Identifier + " to In Progress, " + verb + " and send /ticket " + is.Identifier
+		msg.note = "Demo: would move " + is.Identifier + " to In Progress, " + verb + " and send /linear-ticket " + is.Identifier
 		return msg
 	}
 	msg.note = "Demo: would " + verb + " on " + t.Branch

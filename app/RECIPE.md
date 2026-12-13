@@ -17,7 +17,7 @@ machine:
   description) and **change its status** from the team's own workflow.
 - **Start it in one key:** checked first (never a closed issue, or a
   coworker's), then a worktree on Linear's branch name, In Progress and
-  yours, and a new space with Claude Code asked to work on it (`/ticket`
+  yours, and a new space with Claude Code asked to work on it (`/linear-ticket`
   where you have one).
 - **File a new issue** without leaving the window: team, status, priority,
   project, assignee.

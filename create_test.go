@@ -43,7 +43,7 @@ func TestQuickAddFromTheList(t *testing.T) {
 		t.Fatalf("view: screen %v", m.screen)
 	}
 	m = press(m, "s")
-	if !strings.Contains(m.flash, "/ticket HAL-253") {
+	if !strings.Contains(m.flash, "/linear-ticket HAL-253") {
 		t.Fatalf("start: %q %q", m.flash, m.err)
 	}
 }

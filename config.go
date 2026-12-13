@@ -20,7 +20,7 @@ type config struct {
 	// branch (origin/HEAD), falling back to origin/main.
 	Base string `json:"base"`
 	// StartPrompt is sent to the new worktree's agent by "start". {identifier},
-	// {title} and {url} are substituted. Unset: /ticket where there's a ticket
+	// {title} and {url} are substituted. Unset: /linear-ticket where there's a linear-ticket
 	// command for Claude Code, a plain prompt elsewhere (startPrompt). Set to
 	// "": no prompt is sent.
 	StartPrompt *string `json:"start_prompt"`

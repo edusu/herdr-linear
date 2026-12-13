@@ -127,7 +127,7 @@
         },
         "start_prompt": {
           "title": "Start: first prompt",
-          "description": "What Start types into the new worktree's agent; {identifier}, {title} and {url} are filled in. Not set: /ticket {identifier} where Claude Code has a ticket command, a plain prompt elsewhere. Set and empty: no prompt.",
+          "description": "What Start types into the new worktree's agent; {identifier}, {title} and {url} are filled in. Not set: /linear-ticket {identifier} where Claude Code has a linear-ticket command, a plain prompt elsewhere. Set and empty: no prompt.",
           "type": "string"
         },
         "project_start_prompt": {
