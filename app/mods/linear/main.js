@@ -13,7 +13,8 @@
 import { View, div } from "gpui-kit";
 import * as fs from "fs/promises";
 import { v_flex, h_flex, InputState, Input, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
-import { agents, panes, machines, spaces, run, exec, theme, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents } from "herdr";
+import { agents, panes, focused, machines, spaces, run, exec, theme, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents } from "herdr";
+import { PLACEMENTS, placementOf } from "./placement.js";
 import { tones, tint, countPill, stateIcon, projectIcon, PRIORITIES, priorityIcon, hue, icon, chip, words, key, MONO } from "./look.js";
 
 // The herdr-linear this mod is part of (its release; the repo's tests hold it
@@ -130,6 +131,12 @@ export default class Linear extends View {
     // Where esc goes back to, when another mod opened it on an issue: that
     // mod, on what it showed (GitHub, on the pull request).
     this.backTo = p.backTo ?? null;
+    // props() can be another copy's in a callback, and a mod pane gets no
+    // props().pane: it is the Linear pane focused as it opens.
+    const opened = !p.overlay ? panes().find((x) => x.pane === (p.pane ?? focused()?.pane) && x.mod === "linear") : null;
+    this.own = { overlay: p.overlay ?? null, pane: opened?.pane ?? null };
+    // The tab it was opened from: a copy moved to a tab of its own goes back there.
+    this.origin = p.tab || focused()?.tab || null;
     // With herdr-github's mod installed, an issue's pull requests open there.
     this.github = false;
     cx.spawn(async (cx) => {
@@ -167,7 +174,8 @@ export default class Linear extends View {
     this.input.on("submit", (_e, cx) => this.enter(cx));
     this.input.on("blur", (_e, cx) => {
       cx.timer.after(40, () => {
-        if (this.screen === "list" && !this.signedOut && !this.closing) this.input.focus();
+        // Only as a popup: in a pane, focus must be free to move to other panes.
+        if (this.own.overlay && this.screen === "list" && !this.signedOut && !this.closing) this.input.focus();
       });
     });
     this.title = InputState.new({ placeholder: "Title" });
@@ -200,6 +208,8 @@ export default class Linear extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "escape") this.escape(cx);
+        // pane.go moved onto this copy (mod.json: focusable).
+        else if (c === "focus") (this.signedOut ? this.keys : this.screen === "list" ? this.input : this.screen === "create" ? this.title : this.keys).focus();
         // Tab (keys.json binds it here, over the app's own): on the new
         // issue's form, from the title to the description and back.
         else if ((c === "tab" || c === "backtab") && this.screen === "create" && !this.projOpen) {
@@ -613,9 +623,45 @@ export default class Linear extends View {
     cx.notify();
   }
 
+  // Out of the popup. A pane or a tab stays: the person closes it.
   dismiss() {
+    if (!this.own.overlay) return;
     this.closing = true;
-    closeOverlay(props().overlay);
+    closeOverlay(this.own.overlay);
+  }
+
+  // This copy's pane, null in the popup: known from init, else the focused
+  // Linear pane (a click on this copy focuses it), else the only one.
+  ownPane() {
+    if (this.own.overlay) return null;
+    const mods = panes().filter((x) => x.mod === "linear");
+    const mine = mods.find((x) => x.pane === this.own.pane) ?? mods.find((x) => x.focused) ?? (mods.length === 1 ? mods[0] : null);
+    if (mine) this.own.pane = mine.pane;
+    return mine ?? null;
+  }
+
+  // Moves the mod to another placement: a copy opens there, then this one closes.
+  moveTo(where) {
+    const all = panes();
+    const mine = this.ownPane();
+    const here = placementOf({ overlay: this.own.overlay, pane: mine?.pane }, all, this.origin);
+    // Without its own pane it couldn't close itself: two would stay open.
+    if (where === here || (here !== "popup" && !mine)) return;
+    const p = { tab: this.origin, demo: this.demo || undefined, back: this.from ?? undefined, backTo: this.backTo ?? undefined };
+    const origin = spaces().some((s) => (s.tabs ?? []).some((x) => x.id === this.origin)) && this.origin !== mine?.tab ? this.origin : null;
+    if (where === "tab") run("tab.new", { name: "Linear", mod: "linear", props: p });
+    else {
+      // A pane and the popup belong over the tab it came from; when it's gone, over the one shown.
+      if (here === "tab" && origin) run("tab.select", { id: origin });
+      if (where === "pane") run("pane.split", { direction: "right", mod: "linear", props: p });
+      // mod.open takes no props: the demo's are passed as back() passes them.
+      else if (this.demo) openOverlay({ mod: "linear", kind: "dialog", width: 0.8, height: 0.8, props: p });
+      else run("mod.open", { name: "linear" });
+    }
+    // The whole tab only when this is all it holds and the copy went elsewhere: other panes there may be agents.
+    if (here === "popup") this.dismiss();
+    else if (where !== "tab" && origin && all.filter((x) => x.tab === mine.tab).length === 1) run("tab.close", { id: mine.tab });
+    else run("pane.close", { pane: mine.pane });
   }
 
   open(url, cx) {
@@ -1141,6 +1187,12 @@ export default class Linear extends View {
       }));
     }
     bar = bar.child(div().flex_1());
+    const here = placementOf({ overlay: this.own.overlay, pane: this.ownPane()?.pane }, panes(), this.origin);
+    bar = bar.child(h_flex().flex_none().p(2).gap(2).rounded(7).bg(o.sunk).children(PLACEMENTS.map((pl) =>
+      div().id(`as-${pl.key}`).flex().items_center().h(22).px(8).rounded(5).text_size(12).tooltip(pl.about)
+        .when(pl.key === here, (el) => el.bg(o.raised).shadow_sm().font_semibold().text_color(o.fg))
+        .when(pl.key !== here, (el) => el.cursor_pointer().text_color(o.muted).hover((s) => s.bg(t.hover)).on_click(() => this.moveTo(pl.key)))
+        .child(pl.label))));
     // The workspace: with several, a click (or ctrl+t) goes to the next.
     if (w) {
       const many = this.workspaces.length > 1 && !this.demo;
@@ -1192,7 +1244,10 @@ export default class Linear extends View {
     return v_flex().flex_1().min_h(0).gap(2)
       .children(notes)
       .when(entries.length > 0, (el) => el.child(
-        div().relative().h(Math.min(LIST_H, entries.reduce((h, e) => h + e.h, 0))).min_h(0).flex_shrink(1)
+        div().relative().min_h(0)
+          // The popup is as tall as its list, up to LIST_H; a pane or a tab gives it all its height.
+          .when(Boolean(this.own.overlay), (el) => el.h(Math.min(LIST_H, entries.reduce((h, e) => h + e.h, 0))).flex_shrink(1))
+          .when(!this.own.overlay, (el) => el.flex_1())
           .child(v_virtual_list("ln-rows", entries.length, entries.map((e) => e.h), (i) => entries[i].key,
             (range) => entries.slice(range.start, range.end).map((e) => e.el())).track_scroll(this.scroll).size_full()
             // A click chooses a row; on the chosen one, opens it.
@@ -1450,6 +1505,7 @@ export default class Linear extends View {
     return v_flex()
       .id("linear")
       .w_full()
+      .when(!this.own.overlay, (el) => el.h_full())
       .min_h(0)
       .p(16)
       .gap(10)

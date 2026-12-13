@@ -28,7 +28,9 @@ machine:
 ## What it is
 
 A popup mod (`mod.json`: an overlay popup at the top, 80% of the window),
-opened with ⌘L. It's the Herdr app's side of
+opened with ⌘L; the switch at the top right of its list moves it to a pane
+(`pane.split {direction: "right", mod: "linear"}`) or a tab
+(`tab.new {mod: "linear"}`) and back. It's the Herdr app's side of
 [herdr-linear](https://github.com/mrolafsson/herdr-linear), whose code does
 the work.
 

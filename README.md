@@ -148,6 +148,11 @@ looked for in the whole workspace, by key (`HAL-212`, or `212`), then by search.
 ← → change tabs; ↑ ↓ and
 Enter (or a click) open an issue or a project.
 
+**Popup, pane or tab.** The switch at the top right of the list moves it
+between the ⌘L popup, a pane beside your terminal and a tab of its own. As a
+pane or a tab it stays open: `esc` on the list and opening a worktree leave
+it there, and you close it as any pane.
+
 | key, in the list | does |
 |-----|------|
 | `ctrl+s` | start the chosen issue (or project) |
