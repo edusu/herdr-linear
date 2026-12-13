@@ -159,27 +159,39 @@ it there, and you close it as any pane.
 | `ctrl+n` | a new issue (in the project, when you're in one) |
 | `ctrl+o` | open it in Linear |
 | `ctrl+t` | the next workspace, when you're signed in to more than one |
+| `ctrl+f` / `ctrl+g` | filter the issues by status / group them |
+| `F1` | every key of the screen shown |
+
+**Filters and groups.** Above a list of issues, *Status*, *Priority* and
+*Project* each open a dropdown that narrows it to one, and *Group* lists it
+under headings of its status, priority or project, or under none. They're
+kept between openings; *Clear filters* shows everything again.
 
 ![An issue's screen in the app, on the demo: its status, assignee, priority, project, cycle, labels, its pull request and branch, then its description](docs/images/app-issue.png)
 
 An issue's screen has its status, assignee, priority, project, cycle,
-labels, due date and branch, then its description and its comments as
-Markdown (oldest first, replies under what they answer), and a field to send
-a comment (`cmd+enter` or *Send*). A click on the status, assignee,
-priority, project or due date opens a dropdown of its choices beside it
-(with a search for members and projects, and a typed `YYYY-MM-DD` for a due
-date), saved as soon as you choose; a click on the title, or *Edit* above
-the description, edits them. Its keys, the first ones along the bottom and
-clickable:
+labels, due date, parent, sub-issues and branch, then its description and its
+comments as Markdown (oldest first, replies under what they answer), and a
+field to send a comment (`cmd+enter` or *Send*; *Reply* on a comment sends it
+under that one). A click on the status, assignee, priority, project, labels
+or due date opens a dropdown of its choices beside it (with a search for
+members, projects and labels, and a typed `YYYY-MM-DD` for a due date),
+saved as soon as you choose; labels are toggled, and saved together as their
+dropdown closes. A click on the title, or *Edit* above the description, edits
+them; on the parent or a sub-issue, opens it. Its keys, the main ones along
+the bottom and clickable, and all of them under `?`:
 
 | key | does |
 |-----|------|
 | `w` | its worktree, in a space: opened if it has one, made if not |
 | `s` | start: checked first (never a closed issue, or a coworker's), then its worktree, In Progress and yours, and an agent in it asked to work on it (`/linear-ticket` where Claude Code has one); a new worktree only |
-| `c` / `a` / `p` / `j` / `d` | change its status / assignee / priority / project / due date: `↑` `↓` and `enter` choose, `esc` closes |
+| `c` / `a` / `p` / `j` / `d` / `l` | change its status / assignee / priority / project / due date / labels: `↑` `↓` and `enter` choose, `esc` closes |
 | `e` | edit its title and description: `tab` between them, `cmd+enter` (or Enter in the title, or *Save*) saves, `esc` cancels. A description that changed in Linear meanwhile is never overwritten: the save is refused, and what you typed stays |
 | `cmd+enter` | in the comment field, sends it; `esc` leaves the field, keeping what you typed |
-| `n` | a new issue |
+| `n` / `u` | a new issue / a new sub-issue of this one |
+| `x` | archive it, or cancel it (moved to the team's canceled status): asked first, and the first choice keeps it |
+| `m` | its notes in Notion (see below) |
+| `?` or `F1` | every key of the screen |
 | `g` | its pull request (linked in Linear), in herdr-github's GitHub mod |
 | `o` / `y` / `b` | open it in Linear / copy its key / copy its branch |
 | `esc` | back to the list (or to Recap or GitHub, when they opened it); out of the popup |
@@ -189,7 +201,18 @@ clickable:
 A project's screen has its status, progress, lead, dates and overview;
 Enter lists its open issues, `w` and `s` give it a worktree of its own.
 A new issue (`n`, `ctrl+n`) has a title, a description, and its team,
-status, priority, project and assignee as choices to click.
+status, priority, project, assignee (anyone in the team), labels and due
+date as choices to click; `u` on an issue files a sub-issue of it, in its
+team and project.
+
+**Notes in Notion.** *Notes* (`m`) on an issue's or a project's screen opens
+its page in the tree the `notion-linear` skill keeps: a page per project
+under one root page, and a page per issue (titled with its key) under its
+project's, or under *No project*. A page that's missing is made, with its
+Linear link as its first line. It opens beside you in the Notion notes mod
+(`notion-notes`) when that's installed, else in the browser. It needs the
+Notion CLI (`ntn`) signed in on this computer, and the root page set once:
+`.agents/skills/notion-linear/note.sh root <the page's URL>`.
 
 ![A new issue's form: title, description, and its team, status, priority, project and assignee as choices](docs/images/app-new.png)
 

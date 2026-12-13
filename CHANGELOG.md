@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **An issue's or a project's notes in Notion, from its screen.** *Notes*
+  (`m`) opens its page in the `notion-linear` skill's tree (a page per
+  project, its issues' under it), made if it has none: in the Notion notes
+  mod beside you, or in the browser without it.
+- **Every key of a screen under `?` (or `F1`),** and the footer keeps to the
+  main ones.
+- **Labels, sub-issues, archiving and replies.** An issue's labels are a
+  dropdown like its other fields (`l`), toggled and saved together; its
+  parent and sub-issues show, open with a click, and `u` files a sub-issue;
+  `x` archives or cancels it, asked first; *Reply* on a comment answers it
+  in its thread.
+- **A new issue takes anyone in the team as assignee, labels and a due
+  date,** besides what it took.
+- **Filter and group a list of issues:** by status, priority or project, and
+  under headings of any of them or none (`ctrl+f`, `ctrl+g`), kept between
+  openings.
+- `herdr-linear app` has `labels` and `archive` requests; `update` takes
+  `labels`, `comment` a `parent`, `create` an `assignee`, `labels`,
+  `dueDate` and `parent`; `detail` answers with the issue's `parent` and
+  `children`, its labels' ids and each comment's `thread`.
 - **Edit an issue's title and description in the app.** `e`, a click on
   the title, or *Edit* above the description turns them into fields;
   `cmd+enter` or *Save* saves. The save is refused when the description

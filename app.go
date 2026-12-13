@@ -38,12 +38,13 @@ type appRequest struct {
 	Workspace string `json:"workspace,omitempty"` // its id; "" for the only (or first) one
 	Tab       string `json:"tab,omitempty"`       // list: mine, recent, projects, project
 	Project   string `json:"project,omitempty"`   // list project, project: its id
-	Issue     string `json:"issue,omitempty"`     // detail, set-state, update, comment, check-start, start: its id
+	Issue     string `json:"issue,omitempty"`     // detail, set-state, update, comment, archive, check-start, start: its id
 	Key       string `json:"key,omitempty"`       // find: "ENG-142", or a number
 	Query     string `json:"query,omitempty"`     // search: the words; graphql: the document
 	State     string `json:"state,omitempty"`     // set-state: the state's id
-	Team      string `json:"team,omitempty"`      // states, members: the team's id
+	Team      string `json:"team,omitempty"`      // states, members, labels: the team's id
 	Body      string `json:"body,omitempty"`      // comment: its text, Markdown
+	Parent    string `json:"parent,omitempty"`    // comment: the comment it answers, its id
 	// start: what the worktree was made for, to check it still is.
 	Branch    string         `json:"branch,omitempty"`
 	TeamKey   string         `json:"teamKey,omitempty"`
@@ -64,13 +65,17 @@ type appRequest struct {
 
 // appNew is a new issue, as the mod's form has it.
 type appNew struct {
-	Team        string `json:"team"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Project     string `json:"project"`
-	State       string `json:"state"`
-	Priority    int    `json:"priority"`
-	AssignToMe  bool   `json:"assignToMe"`
+	Team        string   `json:"team"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Project     string   `json:"project"`
+	State       string   `json:"state"`
+	Priority    int      `json:"priority"`
+	AssignToMe  bool     `json:"assignToMe"`
+	Assignee    string   `json:"assignee"` // a user's id: theirs, whatever assignToMe says
+	Labels      []string `json:"labels"`
+	DueDate     string   `json:"dueDate"` // YYYY-MM-DD
+	Parent      string   `json:"parent"`  // the issue it's a sub-issue of, its id
 }
 
 // appEdit is what changes on an issue: a field left out stays as it is.
@@ -86,6 +91,8 @@ type appEdit struct {
 	Assignee *string `json:"assignee,omitempty"`
 	Project  *string `json:"project,omitempty"`
 	DueDate  *string `json:"dueDate,omitempty"`
+	// All its labels, by id: those left out are taken off.
+	Labels *[]string `json:"labels,omitempty"`
 }
 
 // appTree is what a worktree is for: an issue's branch, or a project's.
@@ -348,7 +355,7 @@ func appAnswer(ctx context.Context, cfg config, req appRequest) (any, error) {
 		}
 		labels := []label{}
 		for _, l := range d.Labels.Nodes {
-			labels = append(labels, label{Name: clean(l.Name, false), Color: l.Color})
+			labels = append(labels, label{ID: l.ID, Name: clean(l.Name, false), Color: l.Color})
 		}
 		out := map[string]any{
 			"issue": issueOf(is), "description": clean(d.Description, true), "priorityLabel": d.PriorityLabel,
@@ -365,6 +372,14 @@ func appAnswer(ctx context.Context, cfg config, req appRequest) (any, error) {
 			out["startWhy"] = err.Error()
 		}
 		out["prs"] = pullRequestsOf(d.Attachments.Nodes)
+		if d.Parent != nil {
+			out["parent"] = issueOf(*d.Parent)
+		}
+		kids := []appIssue{}
+		for _, k := range d.Children.Nodes {
+			kids = append(kids, issueOf(k))
+		}
+		out["children"] = kids
 		cs, more, err := src.issueComments(ctx, req.Issue)
 		if err != nil {
 			return nil, err
@@ -432,10 +447,30 @@ func appAnswer(ctx context.Context, cfg config, req appRequest) (any, error) {
 		if body == "" {
 			return nil, errors.New("write the comment first")
 		}
-		if err := src.addComment(ctx, req.Issue, body); err != nil {
+		if err := src.addComment(ctx, req.Issue, body, req.Parent); err != nil {
 			return nil, err
 		}
 		return saved(map[string]any{"note": "Comment sent"})
+	case "labels":
+		ls, err := src.teamLabels(ctx, req.Team)
+		if err != nil {
+			return nil, err
+		}
+		out := []label{}
+		for _, l := range ls {
+			l.Name = clean(l.Name, false)
+			out = append(out, l)
+		}
+		return map[string]any{"labels": out}, nil
+	case "archive":
+		is, err := src.freshIssue(ctx, req.Issue)
+		if err != nil {
+			return nil, err
+		}
+		if err := src.archiveIssue(ctx, req.Issue); err != nil {
+			return nil, err
+		}
+		return saved(map[string]any{"note": "Archived " + is.Identifier})
 	case "members":
 		ms, err := src.teamMembers(ctx, req.Team)
 		if err != nil {
@@ -494,8 +529,14 @@ func appAnswer(ctx context.Context, cfg config, req appRequest) (any, error) {
 		if n.Team == "" {
 			return nil, errors.New("choose a team first")
 		}
+		if n.DueDate != "" {
+			if _, err := time.Parse(time.DateOnly, n.DueDate); err != nil {
+				return nil, fmt.Errorf("%q isn't a date: write it YYYY-MM-DD", n.DueDate)
+			}
+		}
 		is, err := src.createIssue(ctx, newIssue{TeamID: n.Team, Title: strings.TrimSpace(n.Title), Description: strings.TrimSpace(n.Description),
-			ProjectID: n.Project, StateID: n.State, Priority: n.Priority, AssignToMe: n.AssignToMe})
+			ProjectID: n.Project, StateID: n.State, Priority: n.Priority, AssignToMe: n.AssignToMe,
+			AssigneeID: n.Assignee, LabelIDs: n.Labels, DueDate: n.DueDate, ParentID: n.Parent})
 		if err != nil {
 			return nil, err
 		}
@@ -539,7 +580,8 @@ type appComment struct {
 	Author    string `json:"author"`
 	Body      string `json:"body"`
 	CreatedAt string `json:"createdAt"`
-	Reply     bool   `json:"reply"` // to the comment above it that isn't a reply
+	Reply     bool   `json:"reply"`  // to the comment above it that isn't a reply
+	Thread    string `json:"thread"` // what a reply to it goes under: itself, or the comment it answers
 }
 
 // commentsOf puts an issue's comments in reading order: oldest first, each
@@ -554,7 +596,7 @@ func commentsOf(cs []comment) []appComment {
 	for _, c := range cs {
 		loaded[c.ID] = true
 	}
-	of := func(c comment, reply bool) appComment {
+	of := func(c comment, thread string) appComment {
 		name := "Linear" // an integration's, with no user
 		if c.BotActor != nil {
 			name = cmp.Or(c.BotActor.Name, name)
@@ -562,17 +604,17 @@ func commentsOf(cs []comment) []appComment {
 		if c.User != nil {
 			name = cmp.Or(c.User.DisplayName, c.User.Name, name)
 		}
-		return appComment{ID: c.ID, Author: clean(name, false), Body: clean(c.Body, true), CreatedAt: c.CreatedAt, Reply: reply}
+		return appComment{ID: c.ID, Author: clean(name, false), Body: clean(c.Body, true), CreatedAt: c.CreatedAt, Reply: thread != c.ID, Thread: thread}
 	}
 	out := []appComment{}
 	for _, c := range cs {
 		if c.Parent != nil && loaded[c.Parent.ID] {
 			continue // under its parent
 		}
-		out = append(out, of(c, false))
+		out = append(out, of(c, c.ID))
 		for _, r := range cs {
 			if r.Parent != nil && r.Parent.ID == c.ID {
-				out = append(out, of(r, true))
+				out = append(out, of(r, c.ID))
 			}
 		}
 	}
@@ -793,6 +835,7 @@ func demoWorktree(t appTree) map[string]any {
 type appDemo struct{ src *demoSource }
 
 type demoSaved struct {
+	Parents  map[string]string       `json:"parents"`
 	Issues   []issue                 `json:"issues"`
 	Created  []string                `json:"created"`
 	Details  map[string]*issueDetail `json:"details"`
@@ -812,13 +855,16 @@ func loadAppDemo() *appDemo {
 		if s.Comments != nil {
 			d.src.comments = s.Comments
 		}
+		if s.Parents != nil {
+			d.src.parents = s.Parents
+		}
 	}
 	return d
 }
 
 func (d *appDemo) save() error {
 	d.src.mu.Lock()
-	s := demoSaved{Issues: d.src.issues, Created: d.src.created, Details: map[string]*issueDetail{}, Comments: d.src.comments}
+	s := demoSaved{Issues: d.src.issues, Created: d.src.created, Details: map[string]*issueDetail{}, Comments: d.src.comments, Parents: d.src.parents}
 	// Every detail, not only the created issues': an edited description stays too.
 	for id, det := range d.src.details {
 		s.Details[id] = det

@@ -111,6 +111,50 @@ func TestAppDemoKeepsWhatWasDone(t *testing.T) {
 	if res := appRun(t, `{"op":"comment","demo":true,"issue":"i-231","body":"  "}`); res["error"] == nil {
 		t.Fatal("an empty comment should be refused")
 	}
+	// A reply goes under the comment it answers, wherever in the thread it was asked from.
+	if res := appRun(t, `{"op":"comment","demo":true,"issue":"i-231","body":"Agreed","parent":"c-1"}`); res["error"] != nil {
+		t.Fatalf("reply: %v", res)
+	}
+	cs = appRun(t, `{"op":"detail","demo":true,"issue":"i-231"}`)["comments"].([]any)
+	if r := cs[2].(map[string]any); r["body"] != "Agreed" || r["reply"] != true || r["thread"] != "c-1" || cs[0].(map[string]any)["thread"] != "c-1" {
+		t.Fatalf("after reply: %v", cs)
+	}
+	// Labels: the team's, all of an issue's replaced at once.
+	if ls := appRun(t, `{"op":"labels","demo":true,"team":"t-hal"}`)["labels"].([]any); len(ls) != 4 || ls[0].(map[string]any)["id"] != "l-bug" {
+		t.Fatalf("labels: %v", ls)
+	}
+	if res := appRun(t, `{"op":"update","demo":true,"issue":"i-231","edit":{"labels":["l-sync"]}}`); res["error"] != nil {
+		t.Fatalf("set labels: %v", res)
+	}
+	if ls := appRun(t, `{"op":"detail","demo":true,"issue":"i-231"}`)["labels"].([]any); len(ls) != 1 || ls[0].(map[string]any)["name"] != "sync" {
+		t.Fatalf("after labels: %v", ls)
+	}
+	if res := appRun(t, `{"op":"update","demo":true,"issue":"i-231","edit":{"labels":["l-nope"]}}`); res["error"] == nil {
+		t.Fatal("an unknown label should be refused")
+	}
+	// A sub-issue, with everything the form takes: its parent lists it, and it names its parent.
+	sub := appRun(t, `{"op":"create","demo":true,"new":{"team":"t-hal","title":"Fold tags too","assignee":"u-ada","assignToMe":true,"labels":["l-search"],"dueDate":"2026-12-24","parent":"i-231"}}`)
+	subID := sub["issue"].(map[string]any)["id"].(string)
+	if sub["error"] != nil || sub["issue"].(map[string]any)["assigneeId"] != "u-ada" {
+		t.Fatalf("sub-issue: %v", sub)
+	}
+	sd := appRun(t, `{"op":"detail","demo":true,"issue":"`+subID+`"}`)
+	if sd["parent"].(map[string]any)["identifier"] != "HAL-231" || sd["dueDate"] != "2026-12-24" || len(sd["labels"].([]any)) != 1 {
+		t.Fatalf("sub-issue's detail: %v", sd)
+	}
+	if kids := appRun(t, `{"op":"detail","demo":true,"issue":"i-231"}`)["children"].([]any); len(kids) != 1 || kids[0].(map[string]any)["id"] != subID {
+		t.Fatalf("children: %v", kids)
+	}
+	if res := appRun(t, `{"op":"create","demo":true,"new":{"team":"t-hal","title":"x","dueDate":"soon"}}`); res["error"] == nil {
+		t.Fatal("a due date that isn't one should be refused")
+	}
+	// Archived: out of the lists.
+	if res := appRun(t, `{"op":"archive","demo":true,"issue":"`+subID+`"}`); res["note"] != "Archived "+sub["issue"].(map[string]any)["identifier"].(string) {
+		t.Fatalf("archive: %v", res)
+	}
+	if res := appRun(t, `{"op":"detail","demo":true,"issue":"`+subID+`"}`); res["error"] == nil {
+		t.Fatal("an archived issue is gone")
+	}
 	made := appRun(t, `{"op":"create","demo":true,"new":{"team":"t-hal","title":"Widgets show the last note","assignToMe":true}}`)
 	key := made["issue"].(map[string]any)["identifier"].(string)
 	recent := appRun(t, `{"op":"list","tab":"recent","demo":true}`)["issues"].([]any)

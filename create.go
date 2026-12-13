@@ -31,6 +31,10 @@ type newIssue struct {
 	StateID                    string // "" = Linear's choice (statuses not loaded yet)
 	Priority                   int
 	AssignToMe                 bool
+	// The app's form only: someone else's (over AssignToMe), labels, a due
+	// date (YYYY-MM-DD), and the issue it's a sub-issue of.
+	AssigneeID, DueDate, ParentID string
+	LabelIDs                      []string
 }
 
 type teamsMsg struct {

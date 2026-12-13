@@ -13,10 +13,12 @@
 import { View, div } from "gpui-kit";
 import * as fs from "fs/promises";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
-import { agents, panes, focused, machines, spaces, run, exec, theme, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents } from "herdr";
+import { agents, panes, focused, machines, spaces, run, exec, theme, home, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents } from "herdr";
 import { PLACEMENTS, placementOf } from "./placement.js";
-import { tones, tint, countPill, stateIcon, projectIcon, PRIORITIES, priorityIcon, hue, icon, chip, words, key, ago, MONO, tx, bx, setSizes } from "./look.js";
+import { tones, tint, countPill, stateIcon, projectIcon, PRIORITIES, priorityIcon, hue, icon, chip, words, key, cap, ago, MONO, tx, bx, setSizes } from "./look.js";
 import { settingsOf, sizesOf, linkFor } from "./settings.js";
+import { notePage, pageUrl } from "./notes.js";
+import { NO_FILTERS, passes, regroup } from "./lists.js";
 
 // The herdr-linear this mod is part of (its release; the repo's tests hold it
 // to herdr-plugin.toml's version).
@@ -136,6 +138,21 @@ const isDate = (s) => {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(t.getTime()) && t.toISOString().startsWith(s);
 };
 
+// How a list of issues can be grouped; "" is as Linear's side lists them.
+const GROUPS = { "": "as listed", status: "status", priority: "priority", project: "project", none: "none" };
+
+// Every key of a screen, for its help (? or F1): the footer has room for the main ones only.
+const HELP = {
+  list: [[["↑", "↓"], "choose"], [["enter"], "open"], [["←", "→"], "change tabs; back out of a project's issues"], [["^s"], "start the chosen issue"], [["^n"], "new issue"],
+    [["^o"], "open in Linear"], [["^f"], "filter by status"], [["^g"], "group"], [["^t"], "next workspace"], [["F1"], "these keys"], [["esc"], "close"]],
+  issue: [[["w"], "open its worktree, made if there's none"], [["s"], "start: In Progress, yours, and an agent on it"], [["c"], "status"], [["a"], "assignee"], [["p"], "priority"],
+    [["j"], "project"], [["d"], "due date"], [["l"], "labels"], [["e"], "edit its title and description"], [["u"], "new sub-issue"], [["n"], "new issue"],
+    [["x"], "archive or cancel it"], [["m"], "its notes in Notion"], [["o"], "open in Linear"], [["y"], "copy its key"], [["b"], "copy its branch"], [["g"], "pull request"],
+    [["r"], "reload"], [["cmd-enter"], "save an edit; send a comment"], [["esc"], "back"]],
+  project: [[["enter"], "its issues"], [["w"], "open its worktree"], [["s"], "start"], [["n"], "new issue in it"], [["m"], "its notes in Notion"], [["o"], "open in Linear"], [["esc"], "back"]],
+  create: [[["tab"], "title / description"], [["enter"], "create"], [["esc"], "cancel"]],
+};
+
 const machineOf = (address) => (address?.includes("/") ? address.split("/")[0] : null);
 
 function place(s) {
@@ -179,6 +196,10 @@ export default class Linear extends View {
     this.ws = localStorage.getItem("workspace") ?? "";
     this.on = localStorage.getItem("on");
     this.trees = JSON.parse(localStorage.getItem("trees") ?? "{}");
+    // The issue lists' filters and grouping, kept between openings.
+    try { this.filters = { ...NO_FILTERS, ...JSON.parse(localStorage.getItem("filters") ?? "{}") }; } catch { this.filters = { ...NO_FILTERS }; }
+    this.groupBy = localStorage.getItem("group") ?? "";
+    if (!(this.groupBy in GROUPS)) this.groupBy = "";
     this.width = 900;
 
     this.keys = cx.focus_handle();
@@ -195,7 +216,7 @@ export default class Linear extends View {
     this.input.on("blur", (_e, cx) => {
       cx.timer.after(40, () => {
         // Only as a popup: in a pane, focus must be free to move to other panes.
-        if (this.own.overlay && this.screen === "list" && !this.signedOut && !this.closing) this.input.focus();
+        if (this.own.overlay && this.screen === "list" && !this.signedOut && !this.closing && !this.help) this.input.focus();
       });
     });
     this.title = InputState.new({ placeholder: "Title" });
@@ -219,6 +240,9 @@ export default class Linear extends View {
     this.drafts = {};
     // A field's dropdown on an issue's screen (this.pick): its search, or a typed due date.
     this.members = {}; // by team id
+    this.labels = {}; // by team id
+    this.replyTo = null; // the comment the next one answers: { id, author }
+    this.help = false;
     this.pickSearch = InputState.new({ placeholder: "Search…" });
     this.pickDate = InputState.new({ placeholder: "Or a date: YYYY-MM-DD" });
     for (const s of [this.pickSearch, this.pickDate]) {
@@ -267,7 +291,7 @@ export default class Linear extends View {
           const next = this.formField === "title" ? this.edit.desc : this.edit.title;
           cx.timer.after(0, () => next.focus());
         }
-        else if ((c === "tab" || c === "backtab") && this.screen === "create" && !this.projOpen) {
+        else if ((c === "tab" || c === "backtab") && this.screen === "create" && !this.projOpen && !this.pick) {
           const next = this.formField === "title" ? this.desc : this.title;
           cx.timer.after(0, () => next.focus());
         }
@@ -521,7 +545,10 @@ export default class Linear extends View {
     const l = this.lists[key];
     const rows = [];
     const found = this.found?.query === this.filter.trim() ? this.found : null;
-    for (const x of (l?.items ?? []).filter((x) => this.matches(x))) {
+    const issues = key !== "projects";
+    const items = (l?.items ?? []).filter((x) => this.matches(x) && (!issues || passes(x, this.filters)));
+    if (issues && this.groupBy) rows.push(...regroup(items, this.groupBy, PRIORITIES));
+    else for (const x of items) {
       if (key === "projects") rows.push({ project: x, group: x.status.name, color: x.status.color });
       else rows.push({ issue: x, group: x.group, color: x.state.color });
     }
@@ -532,7 +559,19 @@ export default class Linear extends View {
     return rows;
   }
 
+  // Whether the list shown is of issues: the filters and the grouping are theirs.
+  listsIssues() {
+    return Boolean(this.drilled) || this.tab !== "projects";
+  }
+
+  filtered() {
+    const f = this.filters;
+    return this.listsIssues() && Boolean(f.state || f.priority !== "" || f.project);
+  }
+
   enter(cx) {
+    // The filter field's Enter, with a dropdown of the list open, is the dropdown's.
+    if (this.pick) return this.pickSubmit(cx);
     const r = this.shown?.[this.at];
     if (r?.issue) this.openIssue(r.issue, cx);
     else if (r?.project) this.openProject(r.project, cx);
@@ -540,18 +579,25 @@ export default class Linear extends View {
 
   // ── an issue ───────────────────────────────────────────────────────────
 
+  // Where the keyboard belongs on the screen shown: its field, or the screen's own keys.
+  keysOf() {
+    if (this.help) return this.keys;
+    return this.screen === "list" ? this.input : this.screen === "create" ? (this.formField === "desc" ? this.desc : this.title) : this.keys;
+  }
+
   focusKeys(cx) {
-    cx.timer.after(30, () => this.keys.focus());
+    cx.timer.after(30, () => this.keysOf().focus());
   }
 
   openIssue(is, cx, direct = false) {
+    this.closePick(cx);
     if (this.cur?.id !== is.id) {
       if (this.cur) this.drafts[this.cur.id] = this.comment.value();
       this.comment.set_value(this.drafts[is.id] ?? "");
     }
     this.screen = "issue";
     this.cur = is;
-    this.edit = this.pick = null;
+    this.edit = this.replyTo = null;
     this.typing = false;
     this.detail = null;
     this.menu = null;
@@ -647,7 +693,8 @@ export default class Linear extends View {
       return run("mod.open", { name: this.from });
     }
     this.direct = false;
-    this.edit = this.pick = null;
+    this.closePick(cx);
+    this.edit = null;
     const id = this.screen === "project" ? this.curProject?.id : this.cur?.id;
     this.screen = "list";
     this.menu = null;
@@ -659,8 +706,9 @@ export default class Linear extends View {
   }
 
   escape(cx) {
+    if (this.help) return this.toggleHelp(cx);
     if (this.pick || this.typing) {
-      this.pick = null;
+      this.closePick(cx);
       this.typing = false;
       this.focusKeys(cx);
       return cx.notify();
@@ -778,32 +826,62 @@ export default class Linear extends View {
     });
   }
 
-  change(edit, cx) {
-    this.save({ op: "update", issue: this.cur.id, edit }, `Saving ${this.cur.identifier}…`, cx);
+  // What a field's dropdown reads and changes: the issue shown, or the new issue's form.
+  subject() {
+    if (this.screen === "create") {
+      const f = this.form;
+      const me = (this.members[f.team?.id] ?? []).find((m) => m.isMe);
+      return { teamId: f.team?.id, teamKey: f.team?.key, assignee: f.assignToMe ? me?.id ?? "" : f.assignee, project: f.project ?? "", dueDate: f.dueDate, labels: f.labels,
+        set: (e) => Object.assign(f, e, "assignee" in e ? { assignToMe: false } : null) };
+    }
+    const is = this.cur;
+    const d = this.detail;
+    if (this.screen !== "issue" || !d) return {};
+    return { teamId: is.teamId, teamKey: is.teamKey, assignee: is.assigneeId ?? "", project: is.project?.id ?? "", dueDate: d.dueDate ?? "", labels: d.labels.map((l) => l.id),
+      set: (edit, cx) => this.save({ op: "update", issue: is.id, edit }, `Saving ${is.identifier}…`, cx) };
   }
 
-  // A field's dropdown, anchored to it: status, assignee, priority, project
-  // or due date. A click on the field or its key opens it.
+  // A dropdown, anchored to what opens it: an issue's status, assignee,
+  // priority, project, labels or due date (the new issue's form has some of
+  // them), or one of the list's filters. A click or a key opens it.
   openPick(id, cx) {
     // The press that closed it, on its own field, isn't a click to open it again.
     if (this.pickClosed?.id === id && Date.now() - this.pickClosed.at < 400) return;
-    if (!this.detail) return this.say("Still loading…", cx);
-    const input = { assignee: this.pickSearch, project: this.pickSearch, due: this.pickDate }[id] ?? null;
+    if (this.screen === "issue" && !this.detail) return this.say("Still loading…", cx);
+    if (this.screen === "create" && !this.form.team) return this.say("Still loading your teams…", cx);
+    this.closePick(cx);
+    const input = { assignee: this.pickSearch, project: this.pickSearch, labels: this.pickSearch, due: this.pickDate }[id] ?? null;
     input?.set_value("");
-    this.pick = { id, input, q: "", at: 0 };
-    this.pick.at = Math.max(0, this.pickItems(this.pick).slice(0, PICK_MAX).findIndex((x) => x.on));
+    const p = (this.pick = { id, input, q: "", at: 0, sel: null, apply: null, changed: false });
+    const s = this.subject();
+    if (id === "labels") {
+      // Toggled in the dropdown, and saved together as it closes.
+      p.sel = new Set(s.labels);
+      p.apply = (cx) => s.set({ labels: [...p.sel] }, cx);
+    }
+    p.at = Math.max(0, this.pickItems(p).slice(0, PICK_MAX).findIndex((x) => x.on));
     this.menu = null;
-    if (id === "assignee" && !this.members[this.cur.teamId]) this.loadMembers(this.cur.teamId, cx);
-    cx.timer.after(30, () => (input ?? this.keys).focus());
+    if (id === "assignee" && !this.members[s.teamId]) this.loadTeam("members", s.teamId, cx);
+    if (id === "labels" && !this.labels[s.teamId]) this.loadTeam("labels", s.teamId, cx);
+    if (input) cx.timer.after(30, () => input.focus());
+    else this.focusKeys(cx);
     cx.notify();
   }
 
-  loadMembers(team, cx) {
+  // Closes the open dropdown; the labels toggled in it are saved now.
+  closePick(cx) {
+    const p = this.pick;
+    this.pick = null;
+    if (p?.changed) p.apply(cx);
+  }
+
+  // A team's members or labels, for the dropdown that lists them.
+  loadTeam(kind, team, cx) {
     cx.spawn(async (cx) => {
       try {
-        this.members[team] = (await this.linear({ op: "members", team })).members ?? [];
+        this[kind][team] = (await this.linear({ op: kind, team }))[kind] ?? [];
         const p = this.pick;
-        if (p?.id === "assignee" && !p.q) p.at = Math.max(0, this.pickItems(p).slice(0, PICK_MAX).findIndex((x) => x.on));
+        if (p && !p.q) p.at = Math.max(0, this.pickItems(p).slice(0, PICK_MAX).findIndex((x) => x.on));
       } catch (e) {
         this.say(String(e?.message ?? e), cx, true);
       }
@@ -811,36 +889,73 @@ export default class Linear extends View {
     });
   }
 
+  // A list filter's options, from the issues listed; or the ways to group them.
+  filterItems(id, o) {
+    const f = this.filters;
+    const set = (k, v) => () => {
+      this.filters = { ...f, [k]: v };
+      localStorage.setItem("filters", JSON.stringify(this.filters));
+      this.at = 0;
+    };
+    const all = this.lists[this.drilled ? "project" : this.tab]?.items ?? [];
+    const uniq = (xs, by) => [...new Map(xs.map((x) => [by(x), x])).values()];
+    if (id === "group") {
+      return Object.entries(GROUPS).map(([v, label]) => ({ label: label[0].toUpperCase() + label.slice(1), on: this.groupBy === v, run: () => {
+        this.groupBy = v;
+        localStorage.setItem("group", v);
+        this.at = 0;
+      } }));
+    }
+    if (id === "f-state") {
+      return [{ label: "Any status", on: !f.state, run: set("state", "") },
+        ...uniq(all.map((x) => x.state), (s) => s.name).map((s) => ({ label: s.name, icon: stateIcon(s), color: hue(o, s.color), on: f.state === s.name, run: set("state", s.name) }))];
+    }
+    if (id === "f-priority") {
+      return [{ label: "Any priority", on: f.priority === "", run: set("priority", "") },
+        ...PRIORITIES.map((label, i) => ({ label, icon: priorityIcon(i), color: i === 1 ? o.fix : o.muted, on: f.priority === i, run: set("priority", i) }))];
+    }
+    return [{ label: "Any project", on: !f.project, run: set("project", "") }, { label: "No project", on: f.project === "none", run: set("project", "none") },
+      ...uniq(all.filter((x) => x.project).map((x) => x.project), (p) => p.id).map((p) => ({ label: p.name, icon: "project", on: f.project === p.id, run: set("project", p.id) }))];
+  }
+
   // The open dropdown's options, those its search matches; the current one is on.
   // Colours only where it's drawn (o).
   pickItems(p, o = {}) {
     const is = this.cur;
-    const d = this.detail;
+    const s = this.subject();
     let items;
     switch (p.id) {
       case "state":
-        items = d.states.map((s) => ({ label: s.name, icon: stateIcon(s), color: hue(o, s.color), on: s.id === is.state?.id,
-          run: (cx) => this.save({ op: "set-state", issue: is.id, state: s.id }, `Moving ${is.identifier} to ${s.name}…`, cx) }));
+        items = this.detail.states.map((st) => ({ label: st.name, icon: stateIcon(st), color: hue(o, st.color), on: st.id === is.state?.id,
+          run: (cx) => this.save({ op: "set-state", issue: is.id, state: st.id }, `Moving ${is.identifier} to ${st.name}…`, cx) }));
         break;
       case "priority":
-        items = PRIORITIES.map((label, i) => ({ label, icon: priorityIcon(i), color: i === 1 ? o.fix : o.muted, on: i === is.priority, run: (cx) => this.change({ priority: i }, cx) }));
+        items = PRIORITIES.map((label, i) => ({ label, icon: priorityIcon(i), color: i === 1 ? o.fix : o.muted, on: i === is.priority, run: (cx) => s.set({ priority: i }, cx) }));
         break;
       case "assignee": {
-        const ms = this.members[is.teamId] ?? [];
+        const ms = this.members[s.teamId] ?? [];
         const me = ms.find((m) => m.isMe);
         items = [...(me ? [{ label: `Me (${me.displayName})`, id: me.id }] : []), { label: "Nobody", id: "" }, ...ms.filter((m) => !m.isMe).map((m) => ({ label: m.displayName, id: m.id }))]
-          .map((x) => ({ ...x, icon: x.id ? "person" : null, on: x.id === (is.assigneeId ?? ""), run: (cx) => this.change({ assignee: x.id }, cx) }));
+          .map((x) => ({ ...x, icon: x.id ? "person" : null, on: x.id === s.assignee, run: (cx) => s.set({ assignee: x.id }, cx) }));
         break;
       }
       case "project":
-        items = [{ label: "No project", id: "" }, ...this.projectsFor({ key: is.teamKey }).map((x) => ({ label: x.name, id: x.id, icon: projectIcon(x.status.type), color: hue(o, x.status.color) }))]
-          .map((x) => ({ ...x, on: x.id === (is.project?.id ?? ""), run: (cx) => this.change({ project: x.id }, cx) }));
+        items = [{ label: "No project", id: "" }, ...this.projectsFor({ key: s.teamKey }).map((x) => ({ label: x.name, id: x.id, icon: projectIcon(x.status.type), color: hue(o, x.status.color) }))]
+          .map((x) => ({ ...x, on: x.id === s.project, run: (cx) => s.set({ project: x.id }, cx) }));
+        break;
+      case "labels":
+        items = (this.labels[s.teamId] ?? []).map((l) => ({ label: l.name, dot: hue(o, l.color), on: p.sel.has(l.id), keep: true, run: () => {
+          if (!p.sel.delete(l.id)) p.sel.add(l.id);
+          p.changed = true;
+        } }));
         break;
       case "due":
         return [["Today", 0], ["Tomorrow", 1], ["In a week", 7], ["None", null]].map(([label, n]) => {
           const date = n === null ? "" : dayFrom(n);
-          return { label, hint: date, icon: date ? "calendar" : null, on: date === (d.dueDate ?? ""), run: (cx) => this.change({ dueDate: date }, cx) };
+          return { label, hint: date, icon: date ? "calendar" : null, on: date === s.dueDate, run: (cx) => s.set({ dueDate: date }, cx) };
         });
+      default:
+        return this.filterItems(p.id, o);
     }
     const q = (p.input?.value() ?? "").trim().toLowerCase();
     return items.filter((x) => !q || x.label.toLowerCase().includes(q));
@@ -863,14 +978,95 @@ export default class Linear extends View {
     const typed = p.id === "due" ? p.input.value().trim() : "";
     // One that isn't a date keeps the dropdown open, with what was typed.
     if (typed && !isDate(typed)) return this.say(`${typed} isn't a date: write it YYYY-MM-DD.`, cx, true);
-    const it = typed ? { run: (cx) => this.change({ dueDate: typed }, cx) } : this.pickItems(p)[p.at];
+    const it = typed ? { run: (cx) => this.subject().set({ dueDate: typed }, cx) } : this.pickItems(p)[p.at];
     if (it) this.choosePick(it, cx);
   }
 
   choosePick(it, cx) {
-    this.pick = null;
+    // A label is toggled, and its dropdown stays open for the next.
+    if (it.keep) it.run(cx);
+    else {
+      this.pick = null;
+      this.focusKeys(cx);
+      if (!it.on) it.run(cx);
+    }
+    cx.notify();
+  }
+
+  // Archiving an issue or cancelling it, asked first: the first choice keeps it.
+  closeIssue(cx) {
+    const is = this.cur;
+    if (!this.detail) return this.say("Still loading…", cx);
+    const canceled = is.state?.type === "canceled" ? null : this.detail.states.find((s) => s.type === "canceled");
+    this.closePick(cx);
+    this.menu = { title: `Put ${is.identifier} away?`, at: 0, items: [
+      { label: "Keep it", run: () => {} },
+      ...(canceled ? [{ label: `Cancel it: move it to ${canceled.name}`, icon: stateIcon(canceled), color: canceled.color,
+        run: (cx) => this.save({ op: "set-state", issue: is.id, state: canceled.id }, `Moving ${is.identifier} to ${canceled.name}…`, cx) }] : []),
+      { label: "Archive it: out of every list", run: (cx) => this.archive(is, cx) },
+    ] };
+    cx.notify();
+  }
+
+  archive(is, cx) {
+    this.busy = `Archiving ${is.identifier}…`;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await this.linear({ op: "archive", issue: is.id });
+        this.busy = "";
+        for (const l of Object.values(this.lists)) if (l) l.items = l.items.filter((x) => x.id !== is.id);
+        if (this.screen === "issue" && this.cur?.id === is.id) this.back(cx);
+        this.say(res.note, cx);
+        this.loadAll(cx);
+      } catch (e) {
+        this.busy = "";
+        this.say(String(e?.message ?? e), cx, true);
+      }
+    });
+  }
+
+  // The Notion page of the issue or the project shown, in the tree the
+  // notion-linear skill keeps (a page per project, its issues' under it), made
+  // when it has none: beside this in the Notion notes mod, or without that mod,
+  // in the browser.
+  openNote(cx) {
+    const is = this.screen === "issue" ? this.cur : null;
+    const pr = is ? is.project && (this.projectsFor(null).find((p) => p.id === is.project.id) ?? is.project) : this.curProject;
+    if (this.demo) return this.say(`Demo: would open ${is?.identifier ?? pr.name}'s page in Notion`, cx);
+    if (this.busy) return;
+    this.busy = `Finding ${is?.identifier ?? pr.name}'s page in Notion…`;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const root = (await fs.readFile(`${home()}/.config/notion-linear/root`, "utf8").catch(() => "")).trim();
+        if (!root) throw new Error("No Notion page is set as the root of your Linear notes: set it with the notion-linear skill (note.sh root <its URL>).");
+        const mod = await fs.readFile(`${appHome()}/mods/notion-notes/mod.json`, "utf8").catch(() => null);
+        let bin = "ntn";
+        try { bin = JSON.parse(mod ?? "{}").settings?.ntn || bin; } catch { /* its default */ }
+        const ntn = async (args) => {
+          const r = await exec(bin, args, { timeout: 60000 });
+          if (r.code !== 0) throw new Error(`Notion: ${(r.stderr || r.stdout).trim().split("\n").pop() || `${bin} exit ${r.code}`}`);
+          return JSON.parse(r.stdout);
+        };
+        const id = await notePage(ntn, root, { project: pr ? { name: pr.name, url: pr.url ?? "" } : null, issue: is ? { key: is.identifier, title: is.title, url: is.url } : null });
+        this.busy = "";
+        if (mod === null) return cx.open_url(pageUrl(id));
+        this.dismiss();
+        run("pane.split", { direction: "right", mod: "notion-notes", props: { page: id } });
+        cx.notify();
+      } catch (e) {
+        this.busy = "";
+        this.say(String(e?.message ?? e), cx, true);
+      }
+    });
+  }
+
+  toggleHelp(cx) {
+    this.help = !this.help;
+    this.closePick(cx);
+    this.menu = null;
     this.focusKeys(cx);
-    if (!it.on) it.run(cx);
     cx.notify();
   }
 
@@ -879,11 +1075,13 @@ export default class Linear extends View {
     const body = this.comment.value().trim();
     if (!body) return this.say("Write the comment first.", cx, true);
     if (this.busy) return;
+    const reply = this.replyTo;
     this.busy = `Sending your comment on ${is.identifier}…`;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await this.linear({ op: "comment", issue: is.id, body });
+        const res = await this.linear({ op: "comment", issue: is.id, body, parent: reply?.id });
+        if (this.replyTo === reply) this.replyTo = null;
         // Only what was sent goes: a failed send, or more typed meanwhile, stays.
         if (this.cur?.id === is.id && this.comment.value().trim() === body) this.comment.set_value("");
         else if (this.drafts[is.id]?.trim() === body) delete this.drafts[is.id];
@@ -908,7 +1106,8 @@ export default class Linear extends View {
     desc.on("focus", () => (this.formField = "desc"));
     title.on("submit", (_e, cx) => this.saveEdit(cx));
     this.edit = { id: this.cur.id, title, desc, base: d.description ?? "" };
-    this.menu = this.pick = null;
+    this.closePick(cx);
+    this.menu = null;
     cx.timer.after(30, () => (field === "title" ? title : desc).focus());
     cx.notify();
   }
@@ -1098,11 +1297,13 @@ export default class Linear extends View {
 
   // ── a new issue ────────────────────────────────────────────────────────
 
-  // The form: title, description, team, status, priority, project, and
-  // whether it's yours. In a project (listed, or open), the issue goes in it.
-  create(cx) {
-    const project = this.screen === "project" ? this.curProject : this.drilled;
-    this.form = { team: null, state: null, priority: 0, project: project?.id ?? null, assignToMe: true, teams: null, states: {} };
+  // The form: title, description, team, status, priority, project, whose it
+  // is, labels and a due date. In a project (listed, or open), the issue goes
+  // in it; under parent, it's that issue's sub-issue, in its team and project.
+  create(cx, parent = null) {
+    const project = parent ? null : this.screen === "project" ? this.curProject : this.drilled;
+    this.closePick(cx);
+    this.form = { team: null, state: null, priority: 0, project: (parent ? parent.project?.id : project?.id) ?? null, assignToMe: true, assignee: "", labels: [], dueDate: "", parent, teams: null, states: {} };
     this.screen = "create";
     this.menu = null;
     this.err = this.flash = "";
@@ -1112,7 +1313,7 @@ export default class Linear extends View {
       try {
         const res = await this.linear({ op: "teams" });
         this.form.teams = res.teams;
-        const key = project?.teams?.[0];
+        const key = parent?.teamKey ?? project?.teams?.[0];
         const t = res.teams.find((t) => t.key === key) ?? res.teams.find((t) => t.key === localStorage.getItem("team")) ?? res.teams[0];
         if (t) this.pickTeam(t, cx);
       } catch (e) {
@@ -1126,6 +1327,8 @@ export default class Linear extends View {
 
   pickTeam(t, cx) {
     const f = this.form;
+    // Another team has other members and labels.
+    if (f.team && f.team.id !== t.id) Object.assign(f, { labels: [] }, f.assignee ? { assignee: "", assignToMe: true } : null);
     f.team = t;
     f.state = t.defaultIssueState?.id ?? null;
     localStorage.setItem("team", t.key);
@@ -1205,7 +1408,8 @@ export default class Linear extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await this.linear({ op: "create", new: { team: f.team.id, title, description: this.desc.value(), project: f.project ?? "", state: f.state ?? "", priority: f.priority, assignToMe: f.assignToMe } });
+        const res = await this.linear({ op: "create", new: { team: f.team.id, title, description: this.desc.value(), project: f.project ?? "", state: f.state ?? "", priority: f.priority, assignToMe: f.assignToMe,
+          assignee: f.assignee, labels: f.labels, dueDate: f.dueDate, parent: f.parent?.id ?? "" } });
         this.busy = "";
         this.lists.recent = null;
         this.loadAll(cx);
@@ -1257,7 +1461,17 @@ export default class Linear extends View {
       case "p":
       case "j":
       case "d":
-        this.openPick({ c: "state", a: "assignee", p: "priority", j: "project", d: "due" }[k], cx);
+      case "l":
+        this.openPick({ c: "state", a: "assignee", p: "priority", j: "project", d: "due", l: "labels" }[k], cx);
+        break;
+      case "u":
+        this.create(cx, is);
+        break;
+      case "x":
+        this.closeIssue(cx);
+        break;
+      case "m":
+        this.openNote(cx);
         break;
       case "e":
         this.startEdit(cx);
@@ -1306,6 +1520,9 @@ export default class Linear extends View {
       case "n":
         this.create(cx);
         break;
+      case "m":
+        this.openNote(cx);
+        break;
       case "o":
         this.open(p.url, cx);
         break;
@@ -1319,6 +1536,8 @@ export default class Linear extends View {
     if (this.signedOut) return false;
     const n = this.shown?.length ?? 0;
     const r = this.shown?.[this.at];
+    // A filter's dropdown: ↑ ↓ are its own (Enter comes through the filter field).
+    if (this.pick) return (k === "up" || k === "down") && this.pickKey(k, cx);
     if (k === "down" && n) (this.at = Math.min(n - 1, this.at + 1)), this.follow();
     else if (k === "up" && n) (this.at = Math.max(0, this.at - 1)), this.follow();
     else if (k === "pagedown" && n) (this.at = Math.min(n - 1, this.at + 12)), this.follow();
@@ -1329,6 +1548,7 @@ export default class Linear extends View {
     else if (k === "ctrl-o" && r) this.open((r.issue ?? r.project).url, cx);
     else if (k === "ctrl-n") this.create(cx);
     else if (k === "ctrl-t") this.switchWorkspace(cx);
+    else if ((k === "ctrl-f" || k === "ctrl-g") && this.listsIssues()) this.openPick(k === "ctrl-f" ? "f-state" : "group", cx);
     else return false;
     return true;
   }
@@ -1464,6 +1684,35 @@ export default class Linear extends View {
     return bar;
   }
 
+  // The list's filters and its grouping, each a dropdown; only over issues.
+  filterBar(o) {
+    const f = this.filters;
+    const all = this.lists[this.drilled ? "project" : this.tab]?.items ?? [];
+    const pill = (id, label, on) => this.pickable(o, id, [div().text_size(tx(12)).text_color(on ? o.accent : o.muted).child(label), icon("chevron", o.dim, 10)]);
+    return h_flex().flex_none().gap(4).items_center()
+      .child(pill("f-state", f.state || "Status", Boolean(f.state)))
+      .child(pill("f-priority", f.priority === "" ? "Priority" : PRIORITIES[f.priority], f.priority !== ""))
+      .child(pill("f-project", !f.project ? "Project" : f.project === "none" ? "No project" : all.find((x) => x.project?.id === f.project)?.project.name ?? "A project", Boolean(f.project)))
+      .child(pill("group", `Group: ${GROUPS[this.groupBy]}`, Boolean(this.groupBy)))
+      .when(this.filtered(), (el) => el.child(chip(o, "f-clear", ["Clear filters"], { click: (cx) => {
+        this.filters = { ...NO_FILTERS };
+        localStorage.setItem("filters", "{}");
+        this.at = 0;
+        cx.notify();
+      } })));
+  }
+
+  // A screen's every key.
+  helpView(o) {
+    const scr = this.signedOut ? "list" : this.screen;
+    return v_flex().id("help").flex_1().min_h(0).gap(6).overflow_y_scrollbar()
+      .child(div().pb(4).text_size(tx(14)).font_semibold().text_color(o.fg).child({ list: "Keys in the list", issue: "Keys on an issue", project: "Keys on a project", create: "Keys on the new issue's form" }[scr]))
+      .children(HELP[scr].map(([keys, what]) => h_flex().flex_none().gap(10).items_center()
+        .child(h_flex().flex_none().w(bx(84)).gap(4).children(keys.map((k) => cap(o, k))))
+        .child(div().text_size(tx(12.5)).text_color(o.muted).child(what))))
+      .when(scr === "issue", (el) => el.child(div().pt(6).text_size(tx(12)).text_color(o.dim).child("A click works too: on the title, on a field's value, on a comment's Reply.")));
+  }
+
   note(o, text, color) {
     return div().px(14).py(10).text_size(tx(12.8)).text_color(color ?? o.dim).child(text);
   }
@@ -1481,7 +1730,7 @@ export default class Linear extends View {
     else if (!rows.length) {
       const empty = this.err ? "" : !l?.loaded || l.loading ? "Loading…"
         : this.finding && this.finding === this.filter.trim() ? `Searching Linear for ${this.finding}…`
-        : this.filter ? "Nothing matches."
+        : this.filter || this.filtered() ? "Nothing matches."
         : this.tab === "recent" ? "Nothing you filed lately." : this.tab === "projects" && !this.drilled ? "No projects." : "No open issues.";
       if (empty) notes.push(this.note(o, empty));
     }
@@ -1565,13 +1814,15 @@ export default class Linear extends View {
     const input = p.input && h_flex().h(bx(30)).px(8).gap(6).items_center().rounded(6).bg(o.sunk).border_1().border_color(o.line)
       .child(icon(p.id === "due" ? "calendar" : "search", o.dim, 12))
       .child(Input.new(p.input).flex_1().h_full().text_size(tx(12.5)).text_color(o.fg));
-    const empty = p.id === "assignee" && !this.members[this.cur.teamId] ? "Loading…" : items.length ? "" : "Nothing matches.";
+    const s = this.subject();
+    const loading = (p.id === "assignee" && !this.members[s.teamId]) || (p.id === "labels" && !this.labels[s.teamId]);
+    const empty = loading ? "Loading…" : items.length ? "" : p.id === "labels" && !p.input.value().trim() ? "No labels." : "Nothing matches.";
     return v_flex().w(bx(280)).p(6).gap(2).rounded(8).border_1().border_color(o.line).bg(o.surface).shadow_md()
       .on_mouse_down_out((_e, cx) => {
         this.pickClosed = { id: p.id, at: Date.now() };
-        this.pick = null;
+        this.closePick(cx);
         // Its field had the keyboard: back to the screen's, unless the press was in another field.
-        if (p.input) cx.timer.after(30, () => this.typing || this.edit || this.keys.focus());
+        if (p.input) cx.timer.after(30, () => this.typing || this.edit || this.pick || this.keysOf().focus());
         cx.notify();
       })
       // Its field holds the keyboard: ↑ ↓ reach here first.
@@ -1585,12 +1836,13 @@ export default class Linear extends View {
         .when(i === p.at, (el) => el.bg(tint(o.accent, 0.16)))
         .when(i !== p.at, (el) => el.hover((s) => s.bg(o.raised)))
         .on_click((_e, cx) => this.choosePick(it, cx))
-        .child(it.icon ? icon(it.icon, it.color ?? o.muted, 12) : div().w(bx(12)))
+        .child(it.icon ? icon(it.icon, it.color ?? o.muted, 12) : h_flex().flex_none().w(bx(12)).justify_center().when(Boolean(it.dot), (el) => el.child(div().w(7).h(7).rounded_full().bg(it.dot))))
         .child(div().flex_1().min_w(0).truncate().text_size(tx(12.5)).text_color(o.fg).child(it.label))
         .when(Boolean(it.hint), (el) => el.child(div().flex_none().font_family(MONO).text_size(tx(11)).text_color(o.dim).child(it.hint ?? "")))
         .when(Boolean(it.on), (el) => el.child(icon("check", o.accent, 12)))))
       .when(items.length > PICK_MAX, (el) => el.child(div().px(8).py(4).text_size(tx(11.5)).text_color(o.dim).child(`${items.length - PICK_MAX} more: type to narrow them`)))
       .when(Boolean(empty), (el) => el.child(div().px(8).py(4).text_size(tx(12)).text_color(o.dim).child(empty)))
+      .when(p.id === "labels" && !loading, (el) => el.child(div().px(8).py(4).text_size(tx(11.5)).text_color(o.dim).child("Applied as this closes (esc).")))
       .when(p.id === "due", (el) => el.child(input));
   }
 
@@ -1613,6 +1865,9 @@ export default class Linear extends View {
     // Other people's text: drawn as Markdown, never as HTML.
     const md = (id, text) => TextView.markdown(id, text).selectable(true).raw_html(false).text_size(tx(13)).text_color(o.muted).on_link_click((url, cx) => this.open(url, cx));
     const comments = d?.comments ?? [];
+    const short = (s) => (s.length > 44 ? s.slice(0, 43) + "…" : s);
+    // Another issue as a chip: a click opens it.
+    const link = (id, x) => chip(o, id, [icon(stateIcon(x.state), hue(o, x.state.color), 12), x.identifier, div().text_color(o.muted).child(short(x.title))], { click: (cx) => this.openIssue(x, cx) });
     return v_flex().flex_1().min_h(0).gap(10)
       .child(
         h_flex().flex_none().gap(10).items_center()
@@ -1620,7 +1875,9 @@ export default class Linear extends View {
           .when(Boolean(is.state), (el) => el.child(this.pickable(o, "state", null, chip(o, "state", [icon(stateIcon(is.state), color, 12), is.state.name], { color, click: (cx) => this.openPick("state", cx) }))))
           .child(div().font_family(MONO).text_size(tx(12.5)).text_color(o.muted).child(is.identifier))
           .child(div().text_size(tx(12.5)).text_color(o.dim).child(this.workspace()?.name ?? ""))
-          .child(div().flex_1()),
+          .child(div().flex_1())
+          .child(chip(o, "notes", ["Notes"], { click: (cx) => this.openNote(cx) }))
+          .child(chip(o, "put-away", ["Archive…"], { click: (cx) => this.closeIssue(cx) })),
       )
       .child(ed ? box(Input.new(ed.title).flex_1().h(bx(36)).text_size(tx(14)).text_color(o.fg))
         : div().id("is-title").flex_none().text_size(tx(17)).font_semibold().text_color(o.fg).line_height(1.35).rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
@@ -1631,7 +1888,9 @@ export default class Linear extends View {
         .child(this.field(o, "Project", this.pickable(o, "project", [is.project ? chip(o, "proj", [icon("project", o.dim, 12), is.project.name]) : none("none")])))
         .when(Boolean(d.cycle), (el) => el.child(this.field(o, "Cycle", div().text_color(o.fg).child(d.cycle ?? ""))))
         .child(this.field(o, "Due", this.pickable(o, "due", d.dueDate ? [icon("calendar", o.dim, 13), div().text_color(o.fg).child(d.dueDate)] : [none("none")])))
-        .when(d.labels.length > 0, (el) => el.child(this.field(o, "Labels", d.labels.map((l) => chip(o, `lb-${l.name}`, [div().w(7).h(7).rounded_full().bg(hue(o, l.color)), l.name])))))
+        .child(this.field(o, "Labels", this.pickable(o, "labels", d.labels.length ? d.labels.map((l) => chip(o, `lb-${l.name}`, [div().w(7).h(7).rounded_full().bg(hue(o, l.color)), l.name])) : [none("none")])))
+        .when(Boolean(d.parent), (el) => el.child(this.field(o, "Parent", link("parent", d.parent))))
+        .child(this.field(o, "Sub-issues", [...(d.children ?? []).map((c, i) => link(`sub-${i}`, c)), chip(o, "sub-add", [icon("plus", o.dim, 11), "Add"], { click: (cx) => this.create(cx, is) })]))
         .when((d.prs ?? []).length > 0, (el) => el.child(this.field(o, "Pull requests", (d.prs ?? []).map((p, i) =>
           chip(o, `pr-${i}`, [icon("pr", o.accent, 12), `#${p.number}`, div().text_color(o.muted).child(p.title.length > 48 ? p.title.slice(0, 47) + "…" : p.title)], { color: o.accent, click: (cx) => this.openPR(p, cx) })))))
         .child(this.field(o, "Branch", [chip(o, "branch", [icon("branch", o.dim, 13), is.branch], { mono: true, click: (cx) => this.copy(is.branch, cx) }),
@@ -1686,9 +1945,20 @@ export default class Linear extends View {
             .child(h_flex().gap(8).items_center()
               .child(icon("person", o.dim, 12))
               .child(div().text_size(tx(12)).font_medium().text_color(o.fg).child(c.author))
-              .child(div().text_size(tx(11.5)).text_color(o.dim).child(ago(Date.parse(c.createdAt)))))
+              .child(div().text_size(tx(11.5)).text_color(o.dim).child(ago(Date.parse(c.createdAt))))
+              // thread: what a reply goes under (an older herdr-linear doesn't say).
+              .when(Boolean(c.thread), (el) => el.child(div().id(`re-${c.id}`).text_size(tx(11.5)).text_color(o.dim).cursor_pointer().hover((s) => s.text_color(o.fg))
+                .on_click((_e, cx) => {
+                  this.replyTo = { id: c.thread, author: c.author };
+                  this.comment.focus();
+                  cx.notify();
+                }).child("Reply"))))
             .child(md(`cm-${c.id}`, c.body)))))
         .when(Boolean(d?.moreComments), (el) => el.child(div().py(4).text_size(tx(11.5)).text_color(o.dim).child("More comments are in Linear (o).")))))
+      .when(Boolean(d) && !ed && Boolean(this.replyTo), (el) => el.child(words(o, [[[`Replying to ${this.replyTo?.author}`, o.muted]], [["cancel", o.accent, (cx) => {
+        this.replyTo = null;
+        cx.notify();
+      }]]], "reply")))
       .when(Boolean(d) && !ed, (el) => el.child(h_flex().flex_none().gap(8).items_end()
         .child(box(Textarea.new(this.comment).flex_1().min_w(0).py(6).text_size(tx(13)).text_color(o.fg)).flex_1().min_w(0))
         .child(button("send-btn", "Send", (cx) => this.sendComment(cx)))));
@@ -1705,7 +1975,9 @@ export default class Linear extends View {
       .child(h_flex().flex_none().gap(10).items_center()
         .child(this.backButton(o, "Projects"))
         .child(chip(o, "pstate", [icon(projectIcon(p.status.type), color, 12), p.status.name], { color }))
-        .child(div().font_family(MONO).text_size(tx(12.5)).text_color(o.dim).child(p.teams.join(" "))))
+        .child(div().font_family(MONO).text_size(tx(12.5)).text_color(o.dim).child(p.teams.join(" ")))
+        .child(div().flex_1())
+        .child(chip(o, "pnotes", ["Notes"], { click: (cx) => this.openNote(cx) })))
       .child(div().flex_none().text_size(tx(17)).font_semibold().text_color(o.fg).child(p.name))
       .when(Boolean(d?.description), (el) => el.child(div().text_size(tx(13)).text_color(o.muted).child(d?.description ?? "")))
       .child(this.field(o, "Progress", [div().flex_none().w(140).h(6).rounded(3).bg(o.line).overflow_hidden().child(div().h_full().w(Math.round(1.4 * pct)).bg(color)), div().text_color(o.fg).child(`${pct}%`)]))
@@ -1739,10 +2011,14 @@ export default class Linear extends View {
     }));
     const input = (state) => h_flex().h(bx(36)).flex_none().px(12).items_center().rounded(8).border_1().border_color(o.line).bg(o.sunk)
       .child(Input.new(state).flex_1().h_full().text_size(tx(13)).text_color(o.fg));
+    const who = f.assignToMe ? "Me" : f.assignee ? (this.members[f.team?.id] ?? []).find((m) => m.id === f.assignee)?.displayName ?? "…" : "";
+    const labels = (this.labels[f.team?.id] ?? []).filter((l) => f.labels.includes(l.id));
+    const none = (text) => div().text_color(o.dim).child(text);
     return v_flex().flex_1().min_h(0).gap(12)
       .child(h_flex().flex_none().gap(10).items_center()
         .child(this.backButton(o, this.fromLabel()))
-        .child(div().text_size(tx(14)).font_semibold().text_color(o.fg).child(`New issue in ${this.workspace()?.name ?? "Linear"}`)))
+        .child(div().text_size(tx(14)).font_semibold().text_color(o.fg).child(f.parent ? `New sub-issue of ${f.parent.identifier}` : `New issue in ${this.workspace()?.name ?? "Linear"}`))
+        .when(Boolean(f.parent), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(tx(12.5)).text_color(o.dim).child(f.parent?.title ?? ""))))
       .child(input(this.title))
       .child(input(this.desc))
       .child(this.field(o, "Team", f.teams
@@ -1753,7 +2029,9 @@ export default class Linear extends View {
         : div().text_color(o.dim).child("…")))
       .child(this.field(o, "Priority", pick("pr", PRIORITIES.map((n, i) => ({ i, parts: [priorityIcon(i) ? icon(priorityIcon(i), i === 1 ? o.fix : o.muted, 12) : null, n] })), (x) => x.i === f.priority, (x) => (f.priority = x.i))))
       .child(this.field(o, "Project", this.projectField(o)))
-      .child(this.field(o, "Assignee", pick("me", [{ me: true, parts: [icon("person", o.muted, 12), "Me"] }, { me: false, parts: ["Nobody"] }], (x) => x.me === f.assignToMe, (x) => (f.assignToMe = x.me))))
+      .child(this.field(o, "Assignee", this.pickable(o, "assignee", who ? [icon("person", o.dim, 13), div().text_color(o.fg).child(who)] : [none("nobody")])))
+      .child(this.field(o, "Labels", this.pickable(o, "labels", labels.length ? labels.map((l) => chip(o, `nl-${l.id}`, [div().w(7).h(7).rounded_full().bg(hue(o, l.color)), l.name])) : [none("none")])))
+      .child(this.field(o, "Due", this.pickable(o, "due", f.dueDate ? [icon("calendar", o.dim, 13), div().text_color(o.fg).child(f.dueDate)] : [none("none")])))
       .child(h_flex().flex_none().gap(10).items_center()
         .child(div().flex_1())
         .child(h_flex().id("create-btn").flex_none().h(bx(30)).px(14).items_center().rounded(7).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
@@ -1779,6 +2057,8 @@ export default class Linear extends View {
 
   footer(o) {
     const k = (keys, label, fn, id) => key(o, keys, label, fn, id);
+    const help = (keys) => k([keys], "all keys", (cx) => this.toggleHelp(cx), "f-help");
+    if (this.help) return [k(["esc"], "back", (cx) => this.escape(cx), "f-esc")];
     if (this.menu || this.pick) {
       return [k(["↑", "↓"], "choose", () => {}, "f-ch"), k(["enter"], "do it", (cx) => (this.menu ? this.choose(this.menu.items[this.menu.at], cx) : this.pickSubmit(cx)), "f-go"), k(["esc"], "cancel", (cx) => this.escape(cx), "f-esc")];
     }
@@ -1792,10 +2072,10 @@ export default class Linear extends View {
         k(["c"], "status", (cx) => this.openPick("state", cx), "f-c"),
         k(["e"], "edit", (cx) => this.startEdit(cx), "f-e"),
         k(["n"], "new issue", (cx) => this.create(cx), "f-n"),
+        k(["m"], "notes", (cx) => this.openNote(cx), "f-m"),
         k(["o"], "Linear", (cx) => this.open(this.cur.url, cx), "f-o"),
-        k(["y"], "copy key", (cx) => this.copy(this.cur.identifier, cx), "f-y"),
-        k(["b"], "copy branch", (cx) => this.copy(this.cur.branch, cx), "f-b"),
         ...((this.detail?.prs ?? []).length ? [k(["g"], "pull request", (cx) => this.openPR(null, cx), "f-g")] : []),
+        help("?"),
         k(["esc"], "back", (cx) => this.escape(cx), "f-esc"),
       ];
     }
@@ -1805,7 +2085,9 @@ export default class Linear extends View {
         k(["w"], "worktree", (cx) => this.worktree(cx, false, { project: this.curProject }), "f-w"),
         k(["s"], "start", (cx) => this.worktree(cx, true, { project: this.curProject }), "f-s"),
         k(["n"], "new issue", (cx) => this.create(cx), "f-n"),
+        k(["m"], "notes", (cx) => this.openNote(cx), "f-m"),
         k(["o"], "Linear", (cx) => this.open(this.curProject.url, cx), "f-o"),
+        help("?"),
         k(["esc"], "back", (cx) => this.escape(cx), "f-esc"),
       ];
     }
@@ -1823,6 +2105,7 @@ export default class Linear extends View {
     ];
     if (this.workspaces.length > 1 && !this.demo) out.push(k(["^t"], "workspace", (cx) => this.switchWorkspace(cx), "f-t"));
     out.push(k(["←", "→"], this.drilled ? "back" : "tabs", (cx) => (this.drilled ? this.escape(cx) : this.step(1, cx)), "f-tab"));
+    out.push(help("F1"));
     out.push(k(["esc"], "close", (cx) => this.escape(cx), "f-esc"));
     return out;
   }
@@ -1849,6 +2132,7 @@ export default class Linear extends View {
     const note = this.busy || this.err || this.flash;
     const noteColor = this.busy ? o.accent : this.err ? o.fix : o.muted;
     const scr = this.screen;
+    const view = this.help ? "help" : scr;
     return v_flex()
       .id("linear")
       .w_full()
@@ -1860,7 +2144,7 @@ export default class Linear extends View {
       .text_size(tx(13))
       // The keyboard: the filter's, in the list (as Recap's), so ↑ ↓ reach the
       // list through it; on a screen without one, the popup's own.
-      .when((scr !== "list" && scr !== "create") || this.signedOut, (el) => el.track_focus(this.keys))
+      .when((scr !== "list" && scr !== "create") || this.signedOut || this.help, (el) => el.track_focus(this.keys))
       .on_size_change((size, cx) => {
         if (Math.abs(size.width - this.width) > 20) {
           this.width = size.width;
@@ -1869,7 +2153,10 @@ export default class Linear extends View {
       })
       .on_key_down((e, cx) => {
         const k = e.keystroke;
+        const plain = (scr === "issue" || scr === "project") && !this.edit && !this.typing && !this.pick && !this.menu;
         if (k === "escape") this.escape(cx);
+        // Any key leaves the help; ? where letters are keys, F1 anywhere, opens it.
+        else if (this.help || k === "f1" || (plain && (k === "?" || k === "shift-/" || k === "shift-?"))) this.toggleHelp(cx);
         else if (this.edit && (k === "cmd-enter" || k === "ctrl-enter")) this.saveEdit(cx);
         else if (this.typing && scr === "issue" && (k === "cmd-enter" || k === "ctrl-enter")) this.sendComment(cx);
         // The letters typed in a field aren't keys.
@@ -1878,17 +2165,19 @@ export default class Linear extends View {
         cx.stop_propagation();
         cx.notify();
       })
-      .when(scr === "list" && !this.signedOut, (el) => el
+      .when(view === "help", (el) => el.child(this.helpView(o)))
+      .when(view === "list" && !this.signedOut, (el) => el
         .child(h_flex().h(bx(36)).flex_none().px(12).gap(10).items_center().rounded(9).border_1().border_color(o.line).bg(o.sunk)
           .child(icon("search", o.dim, 15))
           .child(Input.new(this.input).flex_1().h_full().text_size(tx(13)).text_color(o.fg))
           .child(div().flex_none().text_size(tx(12)).text_color(o.muted).child(this.demo ? "Demo · made-up workspace" : "")))
         .child(this.tabBar(t, o))
+        .when(this.listsIssues(), (el) => el.child(this.filterBar(o)))
         .child(this.listView(o)))
-      .when(scr === "list" && Boolean(this.signedOut), (el) => el.child(this.signInView(o)))
-      .when(scr === "issue", (el) => el.child(this.issueView(o)))
-      .when(scr === "project", (el) => el.child(this.projectView(o)))
-      .when(scr === "create", (el) => el.child(this.createView(o)))
+      .when(view === "list" && Boolean(this.signedOut), (el) => el.child(this.signInView(o)))
+      .when(view === "issue", (el) => el.child(this.issueView(o)))
+      .when(view === "project", (el) => el.child(this.projectView(o)))
+      .when(view === "create", (el) => el.child(this.createView(o)))
       .when(Boolean(this.menu), (el) => el.child(this.menuView(o)))
       .when(Boolean(note), (el) => el.child(h_flex().flex_none().gap(8).items_center()
         .when(Boolean(this.busy), (el) => el.child(icon("work", o.accent, 12).spin(1100)))

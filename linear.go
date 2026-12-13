@@ -36,7 +36,12 @@ type source interface {
 	teamMembers(ctx context.Context, teamID string) ([]person, error)
 	// issueComments is an issue's first 50 comments, and whether it has more.
 	issueComments(ctx context.Context, issueID string) ([]comment, bool, error)
-	addComment(ctx context.Context, issueID, body string) error
+	// addComment adds a comment; under parentID, the comment it answers, when given.
+	addComment(ctx context.Context, issueID, body, parentID string) error
+	// teamLabels is the labels an issue of the team can take: the team's and the
+	// workspace's, by name. Never a group, which only holds labels.
+	teamLabels(ctx context.Context, teamID string) ([]label, error)
+	archiveIssue(ctx context.Context, issueID string) error
 	// freshIssue re-reads one issue, for decisions that must not rest on what
 	// the popup loaded minutes ago.
 	freshIssue(ctx context.Context, id string) (issue, error)
@@ -526,12 +531,23 @@ func (c *linearClient) createIssue(ctx context.Context, n newIssue) (issue, erro
 	if n.Priority > 0 {
 		input["priority"] = n.Priority
 	}
-	if n.AssignToMe {
+	if n.AssigneeID != "" {
+		input["assigneeId"] = n.AssigneeID
+	} else if n.AssignToMe {
 		me, err := c.viewerID(ctx)
 		if err != nil {
 			return issue{}, err
 		}
 		input["assigneeId"] = me
+	}
+	if len(n.LabelIDs) > 0 {
+		input["labelIds"] = n.LabelIDs
+	}
+	if n.DueDate != "" {
+		input["dueDate"] = n.DueDate
+	}
+	if n.ParentID != "" {
+		input["parentId"] = n.ParentID
 	}
 	var res struct {
 		IssueCreate struct {
@@ -572,7 +588,36 @@ func (c *linearClient) editIssue(ctx context.Context, issueID string, e appEdit)
 			input[k] = *v
 		}
 	}
+	if e.Labels != nil {
+		input["labelIds"] = append([]string{}, *e.Labels...)
+	}
 	return c.updateIssue(ctx, issueID, input)
+}
+
+func (c *linearClient) teamLabels(ctx context.Context, teamID string) ([]label, error) {
+	type reply struct {
+		IssueLabels connection[label] `json:"issueLabels"`
+	}
+	q := `query($id: ID!, $after: String) { issueLabels(first: 100, after: $after, filter: { isGroup: { eq: false }, or: [{ team: { id: { eq: $id } } }, { team: { null: true } }] }) {
+  nodes { id name color } ` + pageFields + ` } }`
+	ls, err := fetchAll(ctx, c, q, map[string]any{"id": teamID}, func(r *reply) *connection[label] { return &r.IssueLabels })
+	sort.SliceStable(ls, func(i, j int) bool { return strings.ToLower(ls[i].Name) < strings.ToLower(ls[j].Name) })
+	return ls, err
+}
+
+func (c *linearClient) archiveIssue(ctx context.Context, issueID string) error {
+	var res struct {
+		IssueArchive struct {
+			Success bool `json:"success"`
+		} `json:"issueArchive"`
+	}
+	if err := c.query(ctx, `mutation($id: String!) { issueArchive(id: $id) { success } }`, map[string]any{"id": issueID}, &res); err != nil {
+		return err
+	}
+	if !res.IssueArchive.Success {
+		return errors.New("Linear didn't archive the issue")
+	}
+	return nil
 }
 
 func (c *linearClient) teamMembers(ctx context.Context, teamID string) ([]person, error) {
@@ -619,14 +664,18 @@ func (c *linearClient) issueComments(ctx context.Context, issueID string) ([]com
 	return res.Issue.Comments.Nodes, res.Issue.Comments.PageInfo.HasNextPage, nil
 }
 
-func (c *linearClient) addComment(ctx context.Context, issueID, body string) error {
+func (c *linearClient) addComment(ctx context.Context, issueID, body, parentID string) error {
 	var res struct {
 		CommentCreate struct {
 			Success bool `json:"success"`
 		} `json:"commentCreate"`
 	}
+	input := map[string]any{"issueId": issueID, "body": body}
+	if parentID != "" {
+		input["parentId"] = parentID
+	}
 	q := `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`
-	if err := c.query(ctx, q, map[string]any{"input": map[string]any{"issueId": issueID, "body": body}}, &res); err != nil {
+	if err := c.query(ctx, q, map[string]any{"input": input}, &res); err != nil {
 		return err
 	}
 	if !res.CommentCreate.Success {
@@ -676,6 +725,7 @@ func (c *linearClient) teamStates(ctx context.Context, teamID string) ([]workflo
 }
 
 type label struct {
+	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Color string `json:"color"`
 }
@@ -704,13 +754,18 @@ type issueDetail struct {
 	Attachments struct {
 		Nodes []attachment `json:"nodes"`
 	} `json:"attachments"`
+	Parent   *issue `json:"parent"`
+	Children struct {
+		Nodes []issue `json:"nodes"`
+	} `json:"children"`
 }
 
 func (c *linearClient) issueDetail(ctx context.Context, id string) (*issueDetail, error) {
 	var res struct {
 		Issue issueDetail `json:"issue"`
 	}
-	q := `query($id: String!) { issue(id: $id) { description priorityLabel dueDate labels(first: 50) { nodes { name color } } cycle { number name } attachments(first: 25) { nodes { title url sourceType } } } }`
+	q := `query($id: String!) { issue(id: $id) { description priorityLabel dueDate labels(first: 50) { nodes { id name color } } cycle { number name } attachments(first: 25) { nodes { title url sourceType } }
+  parent { ...IssueFields } children(first: 50) { nodes { ...IssueFields } } } }` + issueFields
 	if err := c.query(ctx, q, map[string]any{"id": id}, &res); err != nil {
 		return nil, err
 	}

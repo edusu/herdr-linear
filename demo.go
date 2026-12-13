@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +26,7 @@ type demoSource struct {
 	trees       map[string]bool // branches with a worktree
 	created     []string        // ids of the issues you created, newest first
 	comments    map[string][]comment
+	parents     map[string]string // a sub-issue's id to its parent's
 }
 
 // demoDoneMsg reports a worktree action the demo only pretended to do.
@@ -41,6 +44,7 @@ var (
 	demoAda    = &person{ID: "u-ada", Name: "Ada Okafor"}
 	demoTeamID = "t-hal"
 	demoPeople = []*person{demoMe, demoPriya, demoTomas, demoAda}
+	demoLabels = []label{{"l-bug", "bug", "#eb5757"}, {"l-polish", "polish", "#bb87fc"}, {"l-search", "search", "#4ea7fc"}, {"l-sync", "sync", "#26b5ce"}}
 )
 
 func demoStates() []workflowState {
@@ -62,6 +66,7 @@ func newDemoSource() *demoSource {
 		projDetails: map[string]*projectDetail{},
 		trees:       map[string]bool{},
 		comments:    map[string][]comment{},
+		parents:     map[string]string{"i-219": "i-212"},
 	}
 	state := func(id string) workflowState {
 		for _, s := range demoStates() {
@@ -138,7 +143,7 @@ func newDemoSource() *demoSource {
 		PriorityLabel: "Urgent", DueDate: "2026-09-26", Cycle: &cycle{Number: 14, Name: "Search polish"},
 		Labels: struct {
 			Nodes []label `json:"nodes"`
-		}{Nodes: []label{{"bug", "#eb5757"}, {"search", "#4ea7fc"}}},
+		}{Nodes: []label{demoLabels[0], demoLabels[2]}},
 		Description: "Searching for `cafe` doesn't find a note titled **Café notes**. " +
 			"Bodies are folded to ASCII, titles aren't.\n\n" +
 			"## Repro\n\n1. Create a note titled *Crème brûlée*\n2. Search for `creme`\n3. Nothing comes back\n\n" +
@@ -154,7 +159,7 @@ func newDemoSource() *demoSource {
 		PriorityLabel: "High", Cycle: &cycle{Number: 14},
 		Labels: struct {
 			Nodes []label `json:"nodes"`
-		}{Nodes: []label{{"sync", "#26b5ce"}}},
+		}{Nodes: []label{demoLabels[3]}},
 		Description: "When two devices edit the same note offline, the last write wins and the other edit is lost.\n\n" +
 			"Keep the common ancestor and merge paragraph by paragraph. When both sides change the same paragraph, " +
 			"keep both and show the **conflict banner** (HAL-219).\n\n" +
@@ -251,10 +256,22 @@ func (d *demoSource) projectIssues(_ context.Context, projectID string) ([]issue
 func (d *demoSource) issueDetail(_ context.Context, id string) (*issueDetail, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if det, ok := d.details[id]; ok {
-		return det, nil
+	det, ok := d.details[id]
+	if !ok {
+		det = d.newDetail(id)
 	}
-	return d.newDetail(id), nil
+	out := *det
+	out.Parent, out.Children.Nodes = nil, nil
+	for _, is := range d.issues {
+		if is.ID == d.parents[id] {
+			p := is
+			out.Parent = &p
+		}
+		if d.parents[is.ID] == id {
+			out.Children.Nodes = append(out.Children.Nodes, is)
+		}
+	}
+	return &out, nil
 }
 
 func (d *demoSource) newDetail(id string) *issueDetail {
@@ -325,6 +342,13 @@ func (d *demoSource) editIssue(_ context.Context, issueID string, e appEdit) err
 	if (e.Assignee != nil && *e.Assignee != "" && who == nil) || (e.Project != nil && *e.Project != "" && proj == nil) {
 		return errors.New("no such user or project")
 	}
+	var labels []label
+	if e.Labels != nil {
+		var err error
+		if labels, err = demoLabelsOf(*e.Labels); err != nil {
+			return err
+		}
+	}
 	for i := range d.issues {
 		is := &d.issues[i]
 		if is.ID != issueID {
@@ -353,9 +377,40 @@ func (d *demoSource) editIssue(_ context.Context, issueID string, e appEdit) err
 		if e.DueDate != nil {
 			det.DueDate = *e.DueDate
 		}
+		if e.Labels != nil {
+			det.Labels.Nodes = labels
+		}
 		return nil
 	}
 	return errors.New("no such issue")
+}
+
+func demoLabelsOf(ids []string) ([]label, error) {
+	out := []label{}
+	for _, id := range ids {
+		i := slices.IndexFunc(demoLabels, func(l label) bool { return l.ID == id })
+		if i < 0 {
+			return nil, errors.New("no such label")
+		}
+		out = append(out, demoLabels[i])
+	}
+	return out, nil
+}
+
+func (d *demoSource) teamLabels(context.Context, string) ([]label, error) {
+	return slices.Clone(demoLabels), nil
+}
+
+func (d *demoSource) archiveIssue(_ context.Context, issueID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := len(d.issues)
+	d.issues = slices.DeleteFunc(d.issues, func(is issue) bool { return is.ID == issueID })
+	if len(d.issues) == n {
+		return errors.New("no such issue")
+	}
+	d.created = slices.DeleteFunc(d.created, func(id string) bool { return id == issueID })
+	return nil
 }
 
 func (d *demoSource) teamMembers(context.Context, string) ([]person, error) {
@@ -372,15 +427,20 @@ func (d *demoSource) issueComments(_ context.Context, issueID string) ([]comment
 	return append([]comment(nil), d.comments[issueID]...), false, nil
 }
 
-func (d *demoSource) addComment(_ context.Context, issueID, body string) error {
+func (d *demoSource) addComment(_ context.Context, issueID, body, parentID string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	n := 0
 	for _, cs := range d.comments {
 		n += len(cs)
 	}
-	d.comments[issueID] = append(d.comments[issueID], comment{ID: fmt.Sprintf("c-%d", n+1), Body: body,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339), User: &author{DisplayName: demoMe.Name}})
+	c := comment{ID: fmt.Sprintf("c-%d", n+1), Body: body, CreatedAt: time.Now().UTC().Format(time.RFC3339), User: &author{DisplayName: demoMe.Name}}
+	if parentID != "" {
+		c.Parent = &struct {
+			ID string `json:"id"`
+		}{parentID}
+	}
+	d.comments[issueID] = append(d.comments[issueID], c)
 	return nil
 }
 
@@ -491,11 +551,23 @@ func (d *demoSource) createIssue(_ context.Context, n newIssue) (issue, error) {
 	if n.AssignToMe {
 		is.Assignee = demoMe
 	}
+	for _, p := range demoPeople {
+		if p.ID == n.AssigneeID {
+			is.Assignee = p
+		}
+	}
+	labels, err := demoLabelsOf(n.LabelIDs)
+	if err != nil {
+		return issue{}, err
+	}
 	d.issues = append(d.issues, is)
 	d.created = append([]string{is.ID}, d.created...)
-	if n.Description != "" {
-		d.details[is.ID] = &issueDetail{Description: n.Description, PriorityLabel: priorityNames[n.Priority]}
+	if n.ParentID != "" {
+		d.parents[is.ID] = n.ParentID
 	}
+	det := d.newDetail(is.ID)
+	det.Description, det.DueDate, det.Labels.Nodes = cmp.Or(n.Description, det.Description), n.DueDate, labels
+	d.details[is.ID] = det
 	return is, nil
 }
 
