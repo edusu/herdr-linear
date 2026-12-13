@@ -152,7 +152,7 @@ func TestAppWorktree(t *testing.T) {
 	shell(t, root, "git", "init", "-q", "-b", "main", repo)
 	shell(t, repo, "git", "commit", "-q", "--allow-empty", "-m", "init")
 	ctx := context.Background()
-	cfg := config{Base: "main", StartPrompt: "Work on {identifier}: {url}"}
+	cfg := config{Base: "main", StartPrompt: new("Work on {identifier}: {url}")}
 	tr := appTree{Branch: "sam/hal-212-merge", TeamKey: "HAL", Identifier: "HAL-212", URL: "https://linear.app/halcyon/issue/HAL-212"}
 
 	res, err := appWorktree(ctx, cfg, tr, []string{filepath.Join(repo)}, "")

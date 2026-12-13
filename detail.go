@@ -289,7 +289,7 @@ func (m *model) openURL(u string) tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		if err := openBrowser(u); err != nil {
+		if err := openBrowser(m.cfg.linkFor(u)); err != nil {
 			return noteMsg("Couldn't open the browser: " + err.Error())
 		}
 		return nil

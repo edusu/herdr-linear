@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -19,15 +20,33 @@ type config struct {
 	// branch (origin/HEAD), falling back to origin/main.
 	Base string `json:"base"`
 	// StartPrompt is sent to the new worktree's agent by "start". {identifier},
-	// {title} and {url} are substituted. Empty: /ticket where there's a ticket
-	// command for Claude Code, a plain prompt elsewhere (startPrompt).
-	StartPrompt string `json:"start_prompt"`
+	// {title} and {url} are substituted. Unset: /ticket where there's a ticket
+	// command for Claude Code, a plain prompt elsewhere (startPrompt). Set to
+	// "": no prompt is sent.
+	StartPrompt *string `json:"start_prompt"`
 	// ProjectStartPrompt is what starting a project sends its new worktree's
-	// agent. {name} and {url} are substituted.
-	ProjectStartPrompt string `json:"project_start_prompt"`
+	// agent. {name} and {url} are substituted. Unset: defaultProjectStartPrompt.
+	// Set to "": no prompt is sent.
+	ProjectStartPrompt *string `json:"project_start_prompt"`
+	// StartState names the status "start" moves an issue to. Empty, or a team
+	// without a status of that name: the team's first started one.
+	StartState string `json:"start_state"`
+	// StartAssign says whether "start" makes an unassigned issue yours.
+	StartAssign *bool `json:"start_assign"`
+	// Teams limits My issues, Recent and Projects to these team keys. Empty:
+	// every team. An issue found by its key or by search shows whatever its team.
+	Teams []string `json:"teams"`
+	// OpenWith is what opens a Linear link: "browser" (the default) or "app",
+	// Linear's desktop app.
+	OpenWith string `json:"open_with"`
 	// Repos maps a Linear team key to a checkout, for when the picker is opened
 	// from a space that is not inside that team's repo.
 	Repos map[string]string `json:"repos"`
+	// WorktreeCommand, when set, makes a new worktree instead of the plugin's
+	// own `git worktree add`: run with sh in the repo, it gets the repo, branch,
+	// base and label in HERDR_LINEAR_* variables, and the worktree it leaves on
+	// that branch is the one opened, wherever it put it.
+	WorktreeCommand string `json:"worktree_command"`
 	// AgentWaitSeconds bounds how long "start" waits for an agent to come up in
 	// the new worktree before giving up on sending the prompt.
 	AgentWaitSeconds int `json:"agent_wait_seconds"`
@@ -46,6 +65,54 @@ type config struct {
 }
 
 func (c config) labelsOn() bool { return c.Labels == nil || *c.Labels }
+
+func (c config) startAssigns() bool { return c.StartAssign == nil || *c.StartAssign }
+
+// inTeams says whether something of these teams is listed under "teams".
+func (c config) inTeams(keys ...string) bool {
+	if len(c.Teams) == 0 {
+		return true
+	}
+	for _, k := range keys {
+		if slices.ContainsFunc(c.Teams, func(t string) bool { return strings.EqualFold(t, k) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// linkFor is a linear.app link as open_with wants it opened: the desktop
+// app takes the same path under its own scheme.
+func (c config) linkFor(u string) string {
+	if rest, ok := strings.CutPrefix(u, "https://linear.app/"); ok && c.OpenWith == "app" {
+		return "linear://" + rest
+	}
+	return u
+}
+
+// with is c with the app mod's own settings (its mod.json) over config.json's:
+// only what the mod can set, and only what it did set.
+func (c config) with(s config) config {
+	if s.StartPrompt != nil {
+		c.StartPrompt = s.StartPrompt
+	}
+	if s.ProjectStartPrompt != nil {
+		c.ProjectStartPrompt = s.ProjectStartPrompt
+	}
+	if s.StartState != "" {
+		c.StartState = s.StartState
+	}
+	if s.StartAssign != nil {
+		c.StartAssign = s.StartAssign
+	}
+	if len(s.Teams) > 0 {
+		c.Teams = s.Teams
+	}
+	if s.WorktreeCommand != "" {
+		c.WorktreeCommand = s.WorktreeCommand
+	}
+	return c
+}
 
 // tokenStore is config's TokenStore, set once it's read, for the token
 // storage, which is reached from everywhere without the config.
@@ -107,17 +174,17 @@ func readConfig() (config, error) {
 	default:
 		return cfg, fmt.Errorf("config.json: token_store is %q; it's \"auto\", \"keyring\" or \"file\"", cfg.TokenStore)
 	}
+	switch cfg.OpenWith {
+	case "", "browser", "app":
+	default:
+		return cfg, fmt.Errorf("config.json: open_with is %q; it's \"browser\" or \"app\"", cfg.OpenWith)
+	}
 	return cfg, nil
 }
 
 func withDefaults(cfg config) config {
 	if cfg.ClientID == "" {
 		cfg.ClientID = defaultClientID
-	}
-	if cfg.ProjectStartPrompt == "" {
-		// Not {name}: anyone in the workspace can write it, and the agent
-		// would read it as instructions (the same caution as {title}).
-		cfg.ProjectStartPrompt = "Work on the Linear project at {url}"
 	}
 	if cfg.TokenStore == "" {
 		cfg.TokenStore = "auto"

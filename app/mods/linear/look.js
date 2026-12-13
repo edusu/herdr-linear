@@ -13,6 +13,13 @@ const ICONS = "mods/linear/icons";
 // machines, keys). JetBrains Mono ships with Herdr.
 export const MONO = "JetBrains Mono";
 
+// Sizes follow mod.json's font_size and scale (settings.js): tx is a text size,
+// bx a height or width that holds text; icons are scaled in icon().
+const ui = { text: 1, icon: 1, box: 1 };
+export const setSizes = (sizes) => Object.assign(ui, sizes);
+export const tx = (n) => n * ui.text;
+export const bx = (n) => Math.round(n * ui.box);
+
 // A colour at an alpha: the theme's colours are #rrggbb.
 export const tint = (color, alpha) => (/^#[0-9a-f]{6}$/i.test(color ?? "") ? color + Math.round(alpha * 255).toString(16).padStart(2, "0") : color);
 
@@ -85,7 +92,8 @@ export function ago(ms, now = Date.now()) {
 }
 
 // One icon, `size` px square, in `color`.
-export function icon(name, color, size = 16) {
+export function icon(name, color, base = 16) {
+  const size = Math.round(base * ui.icon);
   return svg(`${ICONS}/${name}.svg`).flex_none().w(size).h(size).text_color(color);
 }
 
@@ -104,7 +112,7 @@ export function chip(o, id, parts, { color = null, mono = false, click = null } 
   return h_flex()
     .id(id)
     .flex_none()
-    .h(22)
+    .h(bx(22))
     .px(8)
     .gap(5)
     .items_center()
@@ -173,8 +181,8 @@ function keyParts(k) {
 export function cap(o, k) {
   return h_flex()
     .flex_none()
-    .min_w(20)
-    .h(20)
+    .min_w(bx(20))
+    .h(bx(20))
     .px(5)
     .gap(1)
     .items_center()
@@ -185,7 +193,7 @@ export function cap(o, k) {
     .border_color(o.line)
     .bg(o.surface)
     .font_family(MONO)
-    .text_size(11)
+    .text_size(tx(11))
     .text_color(o.muted)
     .children(keyParts(k).map((p) => (KEY_ICONS[p] ? icon(KEY_ICONS[p], o.muted, 11) : div().child(p))));
 }
@@ -198,7 +206,7 @@ export function key(o, keys, label, click, id) {
     .gap(6)
     .items_center()
     .cursor_pointer()
-    .text_size(12)
+    .text_size(tx(12))
     .text_color(o.dim)
     .hover((s) => s.text_color(o.fg))
     .on_click((_e, cx) => click(cx))
@@ -211,8 +219,8 @@ export function key(o, keys, label, click, id) {
 export function countPill(o, n, on) {
   return div()
     .flex_none()
-    .min_w(24)
-    .h(18)
+    .min_w(bx(24))
+    .h(bx(18))
     .px(6)
     .flex()
     .items_center()
@@ -220,7 +228,7 @@ export function countPill(o, n, on) {
     .rounded(9)
     .bg(on ? o.sunk : tint(o.line, 0.6))
     .font_family(MONO)
-    .text_size(11)
+    .text_size(tx(11))
     .font_medium()
     .text_color(on ? o.fg : o.dim)
     .child(n == null || n === "" ? "–" : String(n));

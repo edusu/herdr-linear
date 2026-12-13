@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -277,6 +278,7 @@ func (c *linearClient) myIssues(ctx context.Context) ([]issue, error) {
 	q := `query($after: String) { viewer { assignedIssues(first: 100, after: $after, orderBy: updatedAt, filter: ` + openStates + `) {
   nodes { ...IssueFields } ` + pageFields + ` } } }` + issueFields
 	issues, err := fetchAll(ctx, c, q, nil, func(r *reply) *connection[issue] { return &r.Viewer.AssignedIssues })
+	issues = c.ofTeams(issues)
 	sortIssues(issues)
 	return issues, err
 }
@@ -297,7 +299,12 @@ func (c *linearClient) createdIssues(ctx context.Context) ([]issue, error) {
 	if err := c.query(ctx, q, map[string]any{"first": recentCreated}, &res); err != nil {
 		return nil, err
 	}
-	return res.Viewer.CreatedIssues.Nodes, nil
+	return c.ofTeams(res.Viewer.CreatedIssues.Nodes), nil
+}
+
+// ofTeams keeps the issues of the teams "teams" names; all of them without it.
+func (c *linearClient) ofTeams(issues []issue) []issue {
+	return slices.DeleteFunc(issues, func(is issue) bool { return !c.cfg.inTeams(is.Team.Key) })
 }
 
 func (c *linearClient) projectIssues(ctx context.Context, projectID string) ([]issue, error) {
@@ -322,6 +329,13 @@ func (c *linearClient) projects(ctx context.Context) ([]project, error) {
   ` + pageFields + `
 } }`
 	ps, err := fetchAll(ctx, c, q, nil, func(r *reply) *connection[project] { return &r.Projects })
+	ps = slices.DeleteFunc(ps, func(p project) bool {
+		keys := make([]string, len(p.Teams.Nodes))
+		for i, t := range p.Teams.Nodes {
+			keys[i] = t.Key
+		}
+		return !c.cfg.inTeams(keys...)
+	})
 	sortProjects(ps)
 	return ps, err
 }
@@ -431,8 +445,9 @@ func startConflict(fresh issue) error {
 	return nil
 }
 
-// startIssue moves the issue to its team's first "started" state (In Progress)
-// and assigns it to you when nobody owns it. Already-started issues keep their
+// startIssue moves the issue to its team's first "started" state (In Progress),
+// or the one start_state names, and assigns it to you when nobody owns it
+// (unless start_assign is false). Already-started issues keep their
 // state: moving In Review back to In Progress would lose information. is must
 // be current (freshIssue), not the popup's copy.
 func (c *linearClient) startIssue(ctx context.Context, is issue) error {
@@ -444,16 +459,19 @@ func (c *linearClient) startIssue(ctx context.Context, is issue) error {
 		}
 		// teamStates is in lifecycle order, so the first started one is In Progress.
 		for _, s := range states {
-			if s.Type == "started" {
+			if c.cfg.StartState != "" && strings.EqualFold(s.Name, c.cfg.StartState) {
 				input["stateId"] = s.ID
 				break
+			}
+			if s.Type == "started" && input["stateId"] == nil {
+				input["stateId"] = s.ID
 			}
 		}
 		if input["stateId"] == nil {
 			return errors.New("team " + is.Team.Key + " has no started state")
 		}
 	}
-	if is.Assignee == nil {
+	if is.Assignee == nil && c.cfg.startAssigns() {
 		me, err := c.viewerID(ctx)
 		if err != nil {
 			return err

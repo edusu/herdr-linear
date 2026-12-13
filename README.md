@@ -190,6 +190,21 @@ status, priority, project and assignee as choices to click.
 machine of the space you're in, in its repo (or the team's repo, from
 `repos` in `config.json`).
 
+**Settings.** The mod's own are in the `settings` block of its
+`mods/linear/mod.json`, described by `mod.schema.json` beside it, so a
+settings mod such as Better Config lists them: `font_size` and `scale`
+(text, and icons and rows), `placement` (what ⌘L opens: `popup`, `pane` or
+`tab`), `default_tab` (`last`, `mine`, `projects` or `recent`), and
+`open_with`, `teams`, `start_state`, `start_assign`, `start_prompt`,
+`project_start_prompt` and `worktree_command`, as in
+[Configuration](#configuration). What's set here goes with each request and
+wins over the `config.json` of the machine that answers it. The popup's
+size is `overlay.width` and `overlay.height` in the same file.
+
+```json
+"settings": { "font_size": 15, "placement": "pane", "teams": ["ENG"], "start_prompt": "" }
+```
+
 **Signing in.** The first time, with no sign-in on any machine, it offers
 one: a terminal opens running `herdr-linear login`, which opens Linear in
 your browser. The mod and the TUI plugin share the sign-in, so a machine
@@ -518,6 +533,39 @@ If your herdr has a worktree template (for example with
 [herdr-plus](https://github.com/cloudmanic/herdr-plus)), it runs as usual: the
 plugin only asks herdr for the worktree, and everything else follows from that.
 
+**Your own command.** Set `"worktree_command"` and a new worktree is made by
+it instead, in the TUI and in the app: a worktree somewhere else, a second
+checkout next to it, env files, dependencies. It runs with `sh` in the repo,
+with these set:
+
+| variable              | what it is |
+|-----------------------|------------|
+| `HERDR_LINEAR_REPO`   | the repo the worktree is for |
+| `HERDR_LINEAR_BRANCH` | the branch, as above |
+| `HERDR_LINEAR_BASE`   | what a new branch starts from (fetched, as above); empty when the branch already exists |
+| `HERDR_LINEAR_LABEL`  | the issue's identifier and title, or the project's name |
+
+```json
+{ "worktree_command": "~/bin/new-worktree" }
+```
+
+```sh
+#!/bin/sh
+set -eu
+dir="$HERDR_LINEAR_REPO.worktrees/$(basename "$HERDR_LINEAR_BRANCH")"
+if [ -n "$HERDR_LINEAR_BASE" ]; then
+  git worktree add -b "$HERDR_LINEAR_BRANCH" "$dir" "$HERDR_LINEAR_BASE"
+else
+  git worktree add "$dir" "$HERDR_LINEAR_BRANCH"
+fi
+cp .env "$dir/"
+```
+
+Afterwards the worktree on that branch is opened, wherever the command put it.
+If it fails, or leaves no worktree on the branch, the popup says so with the
+end of its output. An existing worktree is opened as before: the command only
+runs for a new one.
+
 ## Start
 
 `s` on an issue (or ctrl+s in the list) does what you'd do by hand when picking
@@ -649,8 +697,13 @@ herdr plugin config-dir herdr-linear
 |----------------------|----------------------------|--------------------------------------------------------------------------------------------------|
 | `repos`              | none                       | Linear team key → checkout. Used for that team's worktrees wherever you open the picker. With more than one workspace, `"acme/ENG"` is team ENG in workspace `acme` only, and wins over a plain `"ENG"`. |
 | `base`               | the remote's default branch | What new branches start from. Fetched first when it's a remote branch.                          |
-| `start_prompt`       | `/ticket` where there's one, else a plain prompt | What **start** types into the new worktree's agent. `{identifier}`, `{title}`, `{url}` are filled in. See [Start](#start), and the note on `{title}` there. |
-| `project_start_prompt` | `Work on the Linear project at {url}` | What starting a project types into its new worktree's agent. `{name}`, `{url}` are filled in. |
+| `worktree_command`   | none                       | A command that makes new worktrees instead of the plugin's own `git worktree add`; see [Your own command](#worktrees). |
+| `start_prompt`       | `/ticket` where there's one, else a plain prompt | What **start** types into the new worktree's agent. `{identifier}`, `{title}`, `{url}` are filled in. `""` sends no prompt. See [Start](#start), and the note on `{title}` there. |
+| `project_start_prompt` | `Work on the Linear project at {url}` | What starting a project types into its new worktree's agent. `{name}`, `{url}` are filled in. `""` sends no prompt. |
+| `start_state`        | the team's first started status | The status **start** moves an issue to, by name (`"Doing"`). A team without a status of that name gets its first started one. |
+| `start_assign`       | `true`                     | `false`: **start** leaves an unassigned issue unassigned.                                        |
+| `teams`              | every team                 | Team keys (`["ENG", "WEB"]`) that My issues, Recent and Projects are limited to. An issue found by its key or by search shows whatever its team. |
+| `open_with`          | `browser`                  | `app` opens issues and projects in Linear's desktop app (`linear://`) instead of the browser.    |
 | `agent_wait_seconds` | `90`                       | How long **start** waits for that agent to be ready.                                             |
 | `token_store`        | `auto`                     | Linux: where the sign-in is kept. `auto`, `keyring` or `file`: see [Tokens in a file](#tokens-in-a-file). macOS always uses the keychain. |
 | `labels`             | `true`                     | The [sidebar labels](#sidebar-labels): `$issue`, `$issue_state`, `$issue_title` on each space and agent. `false` turns them off. |

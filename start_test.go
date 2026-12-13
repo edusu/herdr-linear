@@ -79,7 +79,7 @@ func todo(id string) issue {
 
 func startWith(r *startRig, src fakeLinearSource, loaded issue) actionDoneMsg {
 	src.calls = &r.calls
-	return doWorktree(context.Background(), config{StartPrompt: "/ticket {identifier}"}, src, "/repo", issueTarget(loaded), &loaded, true)
+	return doWorktree(context.Background(), config{StartPrompt: new("/ticket {identifier}")}, src, "/repo", issueTarget(loaded), &loaded, true)
 }
 
 func TestStartOrderWorktreeBeforeLinearBeforePrompt(t *testing.T) {
@@ -250,7 +250,7 @@ func TestPromptUsesTheFreshIssue(t *testing.T) {
 	src := fakeLinearSource{fresh: fresh}
 	src.calls = &r.calls
 	loaded := todo("ENG-8")
-	doWorktree(context.Background(), config{StartPrompt: "{identifier}: {title}"}, src, "/repo", issueTarget(loaded), &loaded, true)
+	doWorktree(context.Background(), config{StartPrompt: new("{identifier}: {title}")}, src, "/repo", issueTarget(loaded), &loaded, true)
 	if r.prompt != "ENG-8: renamed since loading" {
 		t.Fatalf("prompt %q", r.prompt)
 	}

@@ -53,12 +53,34 @@ app() {
 		[ -d "$src/mods/linear" ] || { echo "herdr-linear $tag has no app mod: it's in 0.14.0 and later" >&2; return 1; }
 	fi
 	mkdir -p "$home/mods/linear"
+	old=$(cat "$home/mods/linear/mod.json" 2>/dev/null || true)
 	cp -R "$src/mods/linear/." "$home/mods/linear/"
+	settings "$old" "$home/mods/linear/mod.json"
 	keys "$src/keys.json" "$home/keys.json"
 	if [ -n "$cli" ]; then
 		"$cli" check "$home/mods/linear"
 	fi
 	echo "Linear is installed: ⌘L opens it."
+}
+
+# Puts the person's settings (the mod.json an update just replaced had them)
+# into the new mod.json.
+settings() {
+	case "$1" in *'"settings"'*) ;; *) return ;; esac
+	if ! command -v python3 >/dev/null 2>&1; then
+		echo "Your settings were in mods/linear/mod.json; put them back by hand:" >&2
+		echo "$1" >&2
+		return
+	fi
+	python3 - "$1" "$2" <<'PY' || echo "mods/linear/mod.json: your settings weren't carried over" >&2
+import json, os, sys
+old, path = json.loads(sys.argv[1]), sys.argv[2]
+new = json.load(open(path))
+if isinstance(old.get("settings"), dict) and old["settings"]:
+    new["settings"] = old["settings"]
+    json.dump(new, open(path + ".tmp", "w"), indent=2, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+PY
 }
 
 # Adds the mod's keys to the person's keys.json: its sections and keys, never

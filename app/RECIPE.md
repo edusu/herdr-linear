@@ -98,6 +98,17 @@ while it's open, shows a made-up workspace.
   and its last lists in `linear-cache.json` in the app's home, to show them
   at once on opening while fresh ones load.
 
+## Its settings
+
+In `mod.json`'s `settings`, described by `mod.schema.json` (Better Config
+lists them): `font_size`, `scale`, `placement` (what ⌘L opens: popup, pane
+or tab), `default_tab`, `open_with` (browser, or Linear's desktop app),
+`teams`, `start_state`, `start_assign`, `start_prompt`,
+`project_start_prompt` and `worktree_command`. The last six go to
+herdr-linear with each request, over the `config.json` of the machine it
+runs on. **Updating the mod: keep the person's `settings` block** when
+replacing `mod.json`.
+
 ## Its look
 
 Recap's and GitHub's: neutral surfaces, colour only on state, and here a

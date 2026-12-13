@@ -15,7 +15,8 @@ import * as fs from "fs/promises";
 import { v_flex, h_flex, InputState, Input, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
 import { agents, panes, focused, machines, spaces, run, exec, theme, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents } from "herdr";
 import { PLACEMENTS, placementOf } from "./placement.js";
-import { tones, tint, countPill, stateIcon, projectIcon, PRIORITIES, priorityIcon, hue, icon, chip, words, key, MONO } from "./look.js";
+import { tones, tint, countPill, stateIcon, projectIcon, PRIORITIES, priorityIcon, hue, icon, chip, words, key, MONO, tx, bx, setSizes } from "./look.js";
+import { settingsOf, sizesOf, linkFor } from "./settings.js";
 
 // The herdr-linear this mod is part of (its release; the repo's tests hold it
 // to herdr-plugin.toml's version).
@@ -67,10 +68,15 @@ class AppError extends Error {
   }
 }
 
-// One request to herdr-linear on a machine (null: this one).
+// mod.json's settings (Better Config edits them), read as the mod opens.
+let settings = settingsOf(null);
+
+// One request to herdr-linear on a machine (null: this one), with the
+// settings it takes.
 async function ask(req, machine) {
   const bin = await binary(machine);
-  const r = await exec("sh", ["-c", 'exec "$0" app "$1"', bin, JSON.stringify(req)], { on: machine });
+  const full = Object.keys(settings.sent).length ? { ...req, settings: settings.sent } : req;
+  const r = await exec("sh", ["-c", 'exec "$0" app "$1"', bin, JSON.stringify(full)], { on: machine });
   let res;
   try {
     res = JSON.parse(r.stdout);
@@ -194,7 +200,16 @@ export default class Linear extends View {
     this.input.focus();
     cx.timer.after(400, () => this.screen === "list" && this.input.focus());
 
+    // A copy that moveTo just opened: it stays where it was put, on the tab it was on.
+    const moved = Date.now() - Number(localStorage.getItem("moved") ?? 0) < 3000;
+    localStorage.removeItem("moved");
     cx.spawn(async (cx) => {
+      settings = settingsOf(await fs.readFile(`${appHome()}/mods/linear/mod.json`, "utf8").catch(() => null));
+      setSizes(sizesOf(settings));
+      const fresh = !moved && !p.issue && !p.back && !p.backTo;
+      if (fresh && settings.default_tab !== "last") this.tab = settings.default_tab;
+      // cmd-l always opens the popup: it goes where the placement setting says.
+      if (fresh && !this.demo && this.own.overlay && settings.placement !== "popup") return this.moveTo(settings.placement, true);
       await this.readCache(cx);
       await this.start(cx);
       if (p.issue) await this.openByKey(p.issue, cx);
@@ -641,13 +656,15 @@ export default class Linear extends View {
   }
 
   // Moves the mod to another placement: a copy opens there, then this one closes.
-  moveTo(where) {
+  // auto: the placement setting's doing, not the switch's.
+  moveTo(where, auto = false) {
     const all = panes();
     const mine = this.ownPane();
     const here = placementOf({ overlay: this.own.overlay, pane: mine?.pane }, all, this.origin);
     // Without its own pane it couldn't close itself: two would stay open.
     if (where === here || (here !== "popup" && !mine)) return;
     const p = { tab: this.origin, demo: this.demo || undefined, back: this.from ?? undefined, backTo: this.backTo ?? undefined };
+    if (!auto) localStorage.setItem("moved", String(Date.now()));
     const origin = spaces().some((s) => (s.tabs ?? []).some((x) => x.id === this.origin)) && this.origin !== mine?.tab ? this.origin : null;
     if (where === "tab") run("tab.new", { name: "Linear", mod: "linear", props: p });
     else {
@@ -667,7 +684,7 @@ export default class Linear extends View {
   open(url, cx) {
     if (!url) return;
     if (this.demo) return this.say(`Demo: would open ${url}`, cx);
-    cx.open_url(url);
+    cx.open_url(linkFor(url, settings.open_with));
   }
 
   copy(text, cx) {
@@ -784,7 +801,7 @@ export default class Linear extends View {
           let note = res.note;
           if (start && is) {
             const s = await this.linear({ op: "start", issue: is.id, branch: target.branch, teamKey: target.teamKey });
-            note += `; ${s.note}, and an agent would be asked: ${res.prompt}`;
+            note += `; ${s.note}${res.prompt ? `, and an agent would be asked: ${res.prompt}` : ""}`;
             this.loadAll(cx);
             if (this.screen === "issue") this.loadDetail(cx);
           }
@@ -821,7 +838,7 @@ export default class Linear extends View {
           const agent = known.find((a) => a.installed && a.key === "claude") ?? known.find((a) => a.installed);
           if (agent) {
             spec.argv = agent.run;
-            if (res.created) spec.task = res.prompt;
+            if (res.created && res.prompt) spec.task = res.prompt;
           }
         }
         this.busy = "Opening its space…";
@@ -911,7 +928,7 @@ export default class Linear extends View {
   projectField(o) {
     const f = this.form;
     const cur = f.project ? this.projectsFor(null).find((p) => p.id === f.project) : null;
-    const trigger = h_flex().id("proj-pick").flex_none().h(26).pl(8).pr(6).gap(6).items_center().rounded(6).cursor_pointer()
+    const trigger = h_flex().id("proj-pick").flex_none().h(bx(26)).pl(8).pr(6).gap(6).items_center().rounded(6).cursor_pointer()
       .border_1().border_color(this.projOpen ? o.accent : o.line).hover((s) => s.bg(o.raised))
       .on_click((_e, cx) => {
         this.projOpen = !this.projOpen;
@@ -919,27 +936,27 @@ export default class Linear extends View {
         cx.notify();
       })
       .when(Boolean(cur), (el) => el.child(icon(projectIcon(cur.status.type), hue(o, cur.status.color), 12)))
-      .child(div().text_size(12).text_color(cur ? o.fg : o.muted).child(cur ? cur.name : "No project"))
+      .child(div().text_size(tx(12)).text_color(cur ? o.fg : o.muted).child(cur ? cur.name : "No project"))
       .child(icon("chevron", o.dim, 11));
     const matches = this.projOpen ? this.projectMatches() : [];
-    const row = (id, label, lead, on) => h_flex().id(`pj-opt-${id ?? "none"}`).h(28).px(8).gap(8).items_center().rounded(5).cursor_pointer()
+    const row = (id, label, lead, on) => h_flex().id(`pj-opt-${id ?? "none"}`).h(bx(28)).px(8).gap(8).items_center().rounded(5).cursor_pointer()
       .when(on, (el) => el.bg(tint(o.accent, 0.16)))
       .when(!on, (el) => el.hover((s) => s.bg(o.raised)))
       .on_click((_e, cx) => this.pickProject(id, cx))
-      .child(lead ?? div().w(12))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(o.fg).child(label));
-    const list = v_flex().w(320).p(6).gap(2).rounded(8).border_1().border_color(o.line).bg(o.surface).shadow_md()
+      .child(lead ?? div().w(bx(12)))
+      .child(div().flex_1().min_w(0).truncate().text_size(tx(12.5)).text_color(o.fg).child(label));
+    const list = v_flex().w(bx(320)).p(6).gap(2).rounded(8).border_1().border_color(o.line).bg(o.surface).shadow_md()
       .on_mouse_down_out((_e, cx) => {
         this.projOpen = false;
         cx.notify();
       })
-      .child(h_flex().h(30).px(8).gap(6).items_center().rounded(6).bg(o.sunk).border_1().border_color(o.line)
+      .child(h_flex().h(bx(30)).px(8).gap(6).items_center().rounded(6).bg(o.sunk).border_1().border_color(o.line)
         .child(icon("search", o.dim, 12))
-        .child(Input.new(this.projSearch).flex_1().h_full().text_size(12.5).text_color(o.fg)))
+        .child(Input.new(this.projSearch).flex_1().h_full().text_size(tx(12.5)).text_color(o.fg)))
       .when(!this.projSearch.value().trim(), (el) => el.child(row(null, "No project", null, !f.project)))
       .children(matches.slice(0, 8).map((p) => row(p.id, p.name, icon(projectIcon(p.status.type), hue(o, p.status.color), 12), p.id === f.project)))
-      .when(matches.length > 8, (el) => el.child(div().px(8).py(4).text_size(11.5).text_color(o.dim).child(`${matches.length - 8} more: type to narrow them`)))
-      .when(matches.length === 0 && Boolean(this.projSearch.value().trim()), (el) => el.child(div().px(8).py(4).text_size(12).text_color(o.dim).child("No project matches.")));
+      .when(matches.length > 8, (el) => el.child(div().px(8).py(4).text_size(tx(11.5)).text_color(o.dim).child(`${matches.length - 8} more: type to narrow them`)))
+      .when(matches.length === 0 && Boolean(this.projSearch.value().trim()), (el) => el.child(div().px(8).py(4).text_size(tx(12)).text_color(o.dim).child("No project matches.")));
     return Popup.new("proj-popup", trigger).anchor("top_left").when(Boolean(this.projOpen), (el) => el.content(list));
   }
 
@@ -1084,12 +1101,12 @@ export default class Linear extends View {
     const prio = priorityIcon(is.priority);
     const ag = this.agentsOf(is);
     const busy = ag.find((a) => a.status === "working");
-    const meta = (text, ic, c) => h_flex().flex_none().gap(4).items_center().text_size(12).text_color(c ?? o.dim)
+    const meta = (text, ic, c) => h_flex().flex_none().gap(4).items_center().text_size(tx(12)).text_color(c ?? o.dim)
       .when(Boolean(ic), (el) => el.child(icon(ic, c ?? o.dim, 12))).child(div().child(text));
     return h_flex()
       .id(`is-${is.id}`)
       .flex_none()
-      .h(34)
+      .h(bx(34))
       .pl(10)
       .pr(12)
       .gap(10)
@@ -1100,20 +1117,20 @@ export default class Linear extends View {
       .cursor_pointer()
       .child(div().flex_none().w(3).h(16).rounded(2).when(on, (el) => el.bg(color)))
       .child(icon(stateIcon(is.state), color, 14))
-      .child(div().flex_none().w(64).font_family(MONO).text_size(11.5).text_color(o.muted).truncate().child(is.identifier))
-      .child(div().flex_1().min_w(0).truncate().text_size(13.5).when(on, (el) => el.font_medium()).text_color(o.fg).child(is.title))
+      .child(div().flex_none().w(bx(64)).font_family(MONO).text_size(tx(11.5)).text_color(o.muted).truncate().child(is.identifier))
+      .child(div().flex_1().min_w(0).truncate().text_size(tx(13.5)).when(on, (el) => el.font_medium()).text_color(o.fg).child(is.title))
       .when(ag.length > 0, (el) => el.child(busy
-        ? h_flex().flex_none().gap(4).items_center().child(icon("work", o.work, 12).spin(1100)).child(div().text_size(12).text_color(o.work).child(ag.length === 1 ? "agent" : `${ag.length} agents`))
+        ? h_flex().flex_none().gap(4).items_center().child(icon("work", o.work, 12).spin(1100)).child(div().text_size(tx(12)).text_color(o.work).child(ag.length === 1 ? "agent" : `${ag.length} agents`))
         : meta(ag.length === 1 ? "agent" : `${ag.length} agents`, "person")))
       .when(Boolean(this.treeOf(is.branch)), (el) => el.child(icon("worktree", o.accent, 13)))
       // The project and who has it, in columns of their own so the rows line
       // up: the project not in a project's own list, where it's the same on
       // every row.
-      .when(this.width >= 760 && !this.drilled, (el) => el.child(div().flex_none().w(150).truncate().text_size(12).text_color(o.dim).child(is.project?.name ?? "")))
-      .child(h_flex().flex_none().w(this.width >= 700 ? 130 : 96).justify_end().overflow_hidden()
+      .when(this.width >= 760 && !this.drilled, (el) => el.child(div().flex_none().w(bx(150)).truncate().text_size(tx(12)).text_color(o.dim).child(is.project?.name ?? "")))
+      .child(h_flex().flex_none().w(bx(this.width >= 700 ? 130 : 96)).justify_end().overflow_hidden()
         .when(Boolean(is.assignee && !is.mine), (el) => el.child(meta(is.assignee ?? "", "person")))
         .when(!is.assignee, (el) => el.child(meta("unassigned"))))
-      .child(div().flex_none().w(14).child(prio ? icon(prio, is.priority === 1 ? o.fix : o.muted, 13) : div()));
+      .child(div().flex_none().w(bx(14)).child(prio ? icon(prio, is.priority === 1 ? o.fix : o.muted, 13) : div()));
   }
 
   // A project's row, one line, as an issue's: its status icon, name and
@@ -1126,7 +1143,7 @@ export default class Linear extends View {
     return h_flex()
       .id(`pj-${p.id}`)
       .flex_none()
-      .h(34)
+      .h(bx(34))
       .pl(10)
       .pr(12)
       .gap(10)
@@ -1137,18 +1154,18 @@ export default class Linear extends View {
       .cursor_pointer()
       .child(div().flex_none().w(3).h(16).rounded(2).when(on, (el) => el.bg(color)))
       .child(icon(projectIcon(p.status.type), color, 14))
-      .child(div().flex_1().min_w(0).truncate().text_size(13.5).when(on, (el) => el.font_medium()).text_color(o.fg).child(p.name))
+      .child(div().flex_1().min_w(0).truncate().text_size(tx(13.5)).when(on, (el) => el.font_medium()).text_color(o.fg).child(p.name))
       .when(Boolean(this.treeOf(p.branch)), (el) => el.child(icon("worktree", o.accent, 13)))
-      .child(div().flex_none().w(64).truncate().font_family(MONO).text_size(11.5).text_color(o.dim).child(p.teams.join(" ")))
-      .child(h_flex().flex_none().w(96).gap(6).items_center()
+      .child(div().flex_none().w(bx(64)).truncate().font_family(MONO).text_size(tx(11.5)).text_color(o.dim).child(p.teams.join(" ")))
+      .child(h_flex().flex_none().w(bx(96)).gap(6).items_center()
         .child(div().flex_none().w(52).h(4).rounded(2).bg(o.line).overflow_hidden().child(div().h_full().w(Math.round(0.52 * pct)).bg(color)))
-        .child(div().text_size(12).text_color(o.muted).child(`${pct}%`)))
-      .when(wide, (el) => el.child(div().flex_none().w(120).truncate().text_size(12).text_color(o.dim).child(p.lead ?? "")))
-      .when(wide, (el) => el.child(div().flex_none().w(80).text_size(12).text_color(o.dim).child(p.targetDate ?? "")));
+        .child(div().text_size(tx(12)).text_color(o.muted).child(`${pct}%`)))
+      .when(wide, (el) => el.child(div().flex_none().w(bx(120)).truncate().text_size(tx(12)).text_color(o.dim).child(p.lead ?? "")))
+      .when(wide, (el) => el.child(div().flex_none().w(bx(80)).text_size(tx(12)).text_color(o.dim).child(p.targetDate ?? "")));
   }
 
   heading(o, label, color, n) {
-    return h_flex().flex_none().h(HEADING_H).px(10).pt(8).gap(8).items_center().text_size(10.5)
+    return h_flex().flex_none().h(bx(HEADING_H)).px(10).pt(8).gap(8).items_center().text_size(tx(10.5))
       .child(div().font_semibold().text_color(color ?? o.dim).child(label.toUpperCase()))
       .child(div().font_medium().text_color(o.dim).child(String(n)))
       .child(div().flex_1().h(1).bg(o.line));
@@ -1159,18 +1176,18 @@ export default class Linear extends View {
     let bar = h_flex().flex_none().gap(4).items_center();
     if (this.drilled) {
       bar = bar
-        .child(h_flex().id("undrill").flex_none().h(28).px(8).gap(6).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
+        .child(h_flex().id("undrill").flex_none().h(bx(28)).px(8).gap(6).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.undrill(cx))
-          .child(icon("back", o.muted, 13)).child(div().text_size(12.5).text_color(o.muted).child(this.drillFrom ? "Project" : "Projects")))
-        .child(h_flex().flex_none().h(28).px(10).gap(7).items_center().rounded(7).bg(o.raised).shadow_sm()
+          .child(icon("back", o.muted, 13)).child(div().text_size(tx(12.5)).text_color(o.muted).child(this.drillFrom ? "Project" : "Projects")))
+        .child(h_flex().flex_none().h(bx(28)).px(10).gap(7).items_center().rounded(7).bg(o.raised).shadow_sm()
           .child(icon(projectIcon(this.drilled.status.type), hue(o, this.drilled.status.color), 12))
-          .child(div().text_size(12.5).font_semibold().text_color(o.fg).child(this.drilled.name))
+          .child(div().text_size(tx(12.5)).font_semibold().text_color(o.fg).child(this.drilled.name))
           .child(countPill(o, this.lists.project?.loaded ? this.lists.project.items.length : null, true)));
     } else {
       bar = bar.children(TABS.map((tb) => {
         const on = tb.id === this.tab;
         const l = this.lists[tb.id];
-        return h_flex().id(`tab-${tb.id}`).flex_none().h(28).px(10).gap(7).items_center().rounded(7).cursor_pointer().text_size(12.5)
+        return h_flex().id(`tab-${tb.id}`).flex_none().h(bx(28)).px(10).gap(7).items_center().rounded(7).cursor_pointer().text_size(tx(12.5))
           .when(on, (el) => el.bg(o.raised).shadow_sm())
           .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
           .on_click((_e, cx) => {
@@ -1189,23 +1206,23 @@ export default class Linear extends View {
     bar = bar.child(div().flex_1());
     const here = placementOf({ overlay: this.own.overlay, pane: this.ownPane()?.pane }, panes(), this.origin);
     bar = bar.child(h_flex().flex_none().p(2).gap(2).rounded(7).bg(o.sunk).children(PLACEMENTS.map((pl) =>
-      div().id(`as-${pl.key}`).flex().items_center().h(22).px(8).rounded(5).text_size(12).tooltip(pl.about)
+      div().id(`as-${pl.key}`).flex().items_center().h(bx(22)).px(8).rounded(5).text_size(tx(12)).tooltip(pl.about)
         .when(pl.key === here, (el) => el.bg(o.raised).shadow_sm().font_semibold().text_color(o.fg))
         .when(pl.key !== here, (el) => el.cursor_pointer().text_color(o.muted).hover((s) => s.bg(t.hover)).on_click(() => this.moveTo(pl.key)))
         .child(pl.label))));
     // The workspace: with several, a click (or ctrl+t) goes to the next.
     if (w) {
       const many = this.workspaces.length > 1 && !this.demo;
-      bar = bar.child(h_flex().id("ws").flex_none().h(26).px(8).gap(6).items_center().rounded(6).border_1().border_color(o.line)
+      bar = bar.child(h_flex().id("ws").flex_none().h(bx(26)).px(8).gap(6).items_center().rounded(6).border_1().border_color(o.line)
         .when(many, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.switchWorkspace(cx)))
-        .child(div().text_size(12).text_color(o.muted).child(w.name))
-        .when(many, (el) => el.child(div().font_family(MONO).text_size(11).text_color(o.dim).child(`${this.workspaces.findIndex((x) => x.id === w.id) + 1}/${this.workspaces.length}`))));
+        .child(div().text_size(tx(12)).text_color(o.muted).child(w.name))
+        .when(many, (el) => el.child(div().font_family(MONO).text_size(tx(11)).text_color(o.dim).child(`${this.workspaces.findIndex((x) => x.id === w.id) + 1}/${this.workspaces.length}`))));
     }
     return bar;
   }
 
   note(o, text, color) {
-    return div().px(14).py(10).text_size(12.8).text_color(color ?? o.dim).child(text);
+    return div().px(14).py(10).text_size(tx(12.8)).text_color(color ?? o.dim).child(text);
   }
 
   // The list: notes about it (an error, empty, loading), and its entries,
@@ -1228,14 +1245,14 @@ export default class Linear extends View {
     let last;
     rows.forEach((r, i) => {
       if (r.group && r.group !== last) {
-        entries.push({ key: `h-${r.group}`, h: HEADING_H, el: () => this.heading(o, r.group, r.color ? hue(o, r.color) : null, rows.filter((x) => x.group === r.group).length) });
+        entries.push({ key: `h-${r.group}`, h: bx(HEADING_H), el: () => this.heading(o, r.group, r.color ? hue(o, r.color) : null, rows.filter((x) => x.group === r.group).length) });
       }
       last = r.group;
       this.entryOf[i] = entries.length;
       const x = r.issue ?? r.project;
-      entries.push({ key: `r-${x.id}`, row: i, h: ROW_H, el: () => div().h(ROW_H).pb(2).child(r.issue ? this.issueCard(o, r.issue, i === this.at, i) : this.projectCard(o, r.project, i === this.at, i)) });
+      entries.push({ key: `r-${x.id}`, row: i, h: bx(ROW_H), el: () => div().h(bx(ROW_H)).pb(2).child(r.issue ? this.issueCard(o, r.issue, i === this.at, i) : this.projectCard(o, r.project, i === this.at, i)) });
     });
-    const after = l?.warning ? div().px(14).py(6).text_size(11.5).text_color(o.dim).child(l.warning) : null;
+    const after = l?.warning ? div().px(14).py(6).text_size(tx(11.5)).text_color(o.dim).child(l.warning) : null;
     return { notes, entries, after };
   }
 
@@ -1246,7 +1263,7 @@ export default class Linear extends View {
       .when(entries.length > 0, (el) => el.child(
         div().relative().min_h(0)
           // The popup is as tall as its list, up to LIST_H; a pane or a tab gives it all its height.
-          .when(Boolean(this.own.overlay), (el) => el.h(Math.min(LIST_H, entries.reduce((h, e) => h + e.h, 0))).flex_shrink(1))
+          .when(Boolean(this.own.overlay), (el) => el.h(Math.min(bx(LIST_H), entries.reduce((h, e) => h + e.h, 0))).flex_shrink(1))
           .when(!this.own.overlay, (el) => el.flex_1())
           .child(v_virtual_list("ln-rows", entries.length, entries.map((e) => e.h), (i) => entries[i].key,
             (range) => entries.slice(range.start, range.end).map((e) => e.el())).track_scroll(this.scroll).size_full()
@@ -1271,15 +1288,15 @@ export default class Linear extends View {
 
   field(o, label, kids) {
     return h_flex().gap(10).items_center().min_h(24)
-      .child(div().flex_none().w(72).text_size(12).text_color(o.dim).child(label))
+      .child(div().flex_none().w(bx(72)).text_size(tx(12)).text_color(o.dim).child(label))
       .child(h_flex().flex_1().min_w(0).gap(6).flex_wrap().items_center().children([kids].flat().filter(Boolean)));
   }
 
   backButton(o, label) {
-    return h_flex().id("back").flex_none().h(24).px(8).gap(4).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
+    return h_flex().id("back").flex_none().h(bx(24)).px(8).gap(4).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
       .on_click((_e, cx) => this.back(cx))
       .child(icon("back", o.muted, 13))
-      .child(div().text_size(12).text_color(o.muted).child(label));
+      .child(div().text_size(tx(12)).text_color(o.muted).child(label));
   }
 
   fromLabel() {
@@ -1304,11 +1321,11 @@ export default class Linear extends View {
         h_flex().flex_none().gap(10).items_center()
           .child(this.backButton(o, this.fromLabel()))
           .when(Boolean(is.state), (el) => el.child(chip(o, "state", [icon(stateIcon(is.state), color, 12), is.state.name], { color, click: (cx) => this.statusMenu(cx) })))
-          .child(div().font_family(MONO).text_size(12.5).text_color(o.muted).child(is.identifier))
-          .child(div().text_size(12.5).text_color(o.dim).child(this.workspace()?.name ?? ""))
+          .child(div().font_family(MONO).text_size(tx(12.5)).text_color(o.muted).child(is.identifier))
+          .child(div().text_size(tx(12.5)).text_color(o.dim).child(this.workspace()?.name ?? ""))
           .child(div().flex_1()),
       )
-      .child(div().flex_none().text_size(17).font_semibold().text_color(o.fg).line_height(1.35).child(is.title ?? ""))
+      .child(div().flex_none().text_size(tx(17)).font_semibold().text_color(o.fg).line_height(1.35).child(is.title ?? ""))
       .when(Boolean(d), (el) => el
         .child(this.field(o, "Assignee", is.assignee ? [icon("person", o.dim, 13), div().text_color(o.fg).child(is.mine ? `${is.assignee} (you)` : is.assignee)] : div().text_color(o.dim).child("unassigned")))
         .child(this.field(o, "Priority", [prio ? icon(prio, is.priority === 1 ? o.fix : o.muted, 13) : null, div().text_color(is.priority ? o.fg : o.dim).child(d.priorityLabel || PRIORITIES[is.priority])]))
@@ -1319,7 +1336,7 @@ export default class Linear extends View {
         .when((d.prs ?? []).length > 0, (el) => el.child(this.field(o, "Pull requests", (d.prs ?? []).map((p, i) =>
           chip(o, `pr-${i}`, [icon("pr", o.accent, 12), `#${p.number}`, div().text_color(o.muted).child(p.title.length > 48 ? p.title.slice(0, 47) + "…" : p.title)], { color: o.accent, click: (cx) => this.openPR(p, cx) })))))
         .child(this.field(o, "Branch", [chip(o, "branch", [icon("branch", o.dim, 13), is.branch], { mono: true, click: (cx) => this.copy(is.branch, cx) }),
-          tree ? chip(o, "tree", [icon("worktree", o.accent, 12), "worktree"], { color: o.accent }) : div().text_size(12).text_color(o.dim).child("no worktree yet")]))
+          tree ? chip(o, "tree", [icon("worktree", o.accent, 12), "worktree"], { color: o.accent }) : div().text_size(tx(12)).text_color(o.dim).child("no worktree yet")]))
         // Why it can't be started; or what starting it does, and the way to.
         .when(Boolean(d.startWhy), (el) => el.child(h_flex().flex_none().gap(10).items_center().px(12).py(8).rounded(8).bg(tint(o.work, 0.12))
           .child(icon("need", o.work, 15))
@@ -1327,28 +1344,28 @@ export default class Linear extends View {
         .when(Boolean(canStart), (el) => el.child(h_flex().flex_none().gap(10).items_center().px(12).py(8).rounded(8).bg(tint(o.accent, 0.1))
           .child(icon("play", o.accent, 15))
           .child(div().flex_1().min_w(0).text_color(o.fg).child(`Start: ${is.assignee ? "" : "yours, "}In Progress, and an agent in its worktree working on it`))
-          .child(h_flex().id("start-btn").flex_none().h(26).px(10).items_center().rounded(6).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
+          .child(h_flex().id("start-btn").flex_none().h(bx(26)).px(10).items_center().rounded(6).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
             .on_click((_e, cx) => this.worktree(cx, true))
-            .child(div().text_size(12).font_semibold().text_color(o.surface).child("Start"))))))
+            .child(div().text_size(tx(12)).font_semibold().text_color(o.surface).child("Start"))))))
       .when(ag.length > 0, (el) => el.child(
         v_flex().flex_none().gap(1)
-          .child(div().px(2).pb(2).text_size(10.5).font_semibold().text_color(o.dim).child(`AGENTS ${ag.length}`))
-          .children(ag.slice(0, 4).map((a, i) => h_flex().id(`ag-${i}`).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
+          .child(div().px(2).pb(2).text_size(tx(10.5)).font_semibold().text_color(o.dim).child(`AGENTS ${ag.length}`))
+          .children(ag.slice(0, 4).map((a, i) => h_flex().id(`ag-${i}`).h(bx(28)).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(o.raised))
             .on_click(() => {
               this.dismiss();
               run("agent.focus", { terminal: a.address });
             })
             .child(a.status === "working" ? icon("work", o.work, 14).spin(1100) : a.status === "blocked" ? icon("need", o.need, 14) : icon("idle", o.dim, 14))
-            .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(o.fg).child(a.name))
-            .child(h_flex().flex_none().h(18).px(6).gap(4).items_center().rounded(5).border_1().border_color(o.line).bg(o.sunk).font_family(MONO).text_size(10.5).text_color(o.fg)
+            .child(div().min_w(0).truncate().text_size(tx(12.5)).font_medium().text_color(o.fg).child(a.name))
+            .child(h_flex().flex_none().h(bx(18)).px(6).gap(4).items_center().rounded(5).border_1().border_color(o.line).bg(o.sunk).font_family(MONO).text_size(tx(10.5)).text_color(o.fg)
               .child(icon(a.machine ? "server" : "laptop", o.muted, 11)).child(div().child(a.machine ?? "this computer")))
             .child(div().flex_1())
-            .child(div().flex_none().text_size(11.5).text_color(o.dim).child(a.status ?? ""))))))
+            .child(div().flex_none().text_size(tx(11.5)).text_color(o.dim).child(a.status ?? ""))))))
       .child(div().flex_none().h(1).bg(o.line))
-      .child(v_flex().id("is-body").h(360).min_h(0).flex_shrink(1).overflow_y_scrollbar().pr(6)
+      .child(v_flex().id("is-body").h(bx(360)).min_h(0).flex_shrink(1).overflow_y_scrollbar().pr(6)
         .child(d
-          ? TextView.markdown(`md-${is.id}`, d.description || "*No description.*").selectable(true).text_size(13).text_color(o.muted).on_link_click((url, cx) => this.open(url, cx))
-          : div().text_size(12.8).text_color(this.err ? o.fix : o.dim).child(this.err || "Loading…")));
+          ? TextView.markdown(`md-${is.id}`, d.description || "*No description.*").selectable(true).text_size(tx(13)).text_color(o.muted).on_link_click((url, cx) => this.open(url, cx))
+          : div().text_size(tx(12.8)).text_color(this.err ? o.fix : o.dim).child(this.err || "Loading…")));
   }
 
   // A project's screen.
@@ -1362,22 +1379,22 @@ export default class Linear extends View {
       .child(h_flex().flex_none().gap(10).items_center()
         .child(this.backButton(o, "Projects"))
         .child(chip(o, "pstate", [icon(projectIcon(p.status.type), color, 12), p.status.name], { color }))
-        .child(div().font_family(MONO).text_size(12.5).text_color(o.dim).child(p.teams.join(" "))))
-      .child(div().flex_none().text_size(17).font_semibold().text_color(o.fg).child(p.name))
-      .when(Boolean(d?.description), (el) => el.child(div().text_size(13).text_color(o.muted).child(d?.description ?? "")))
+        .child(div().font_family(MONO).text_size(tx(12.5)).text_color(o.dim).child(p.teams.join(" "))))
+      .child(div().flex_none().text_size(tx(17)).font_semibold().text_color(o.fg).child(p.name))
+      .when(Boolean(d?.description), (el) => el.child(div().text_size(tx(13)).text_color(o.muted).child(d?.description ?? "")))
       .child(this.field(o, "Progress", [div().flex_none().w(140).h(6).rounded(3).bg(o.line).overflow_hidden().child(div().h_full().w(Math.round(1.4 * pct)).bg(color)), div().text_color(o.fg).child(`${pct}%`)]))
       .when(Boolean(p.lead), (el) => el.child(this.field(o, "Lead", [icon("person", o.dim, 13), div().text_color(o.fg).child(p.lead ?? "")])))
       .when(Boolean(d?.startDate || p.targetDate), (el) => el.child(this.field(o, "Dates", [icon("calendar", o.dim, 13), div().text_color(o.fg).child(`${d?.startDate || "?"} → ${p.targetDate || "?"}`)])))
       .child(this.field(o, "Branch", [chip(o, "pbranch", [icon("branch", o.dim, 13), p.branch], { mono: true }), tree ? chip(o, "ptree", [icon("worktree", o.accent, 12), "worktree"], { color: o.accent }) : null]))
       .child(h_flex().flex_none().gap(10).items_center().px(12).py(8).rounded(8).bg(tint(o.accent, 0.1))
         .child(icon("project", o.accent, 15)).child(div().flex_1().text_color(o.fg).child("Its open issues, as a list"))
-        .child(h_flex().id("drill-btn").flex_none().h(26).px(10).items_center().rounded(6).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
+        .child(h_flex().id("drill-btn").flex_none().h(bx(26)).px(10).items_center().rounded(6).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
           .on_click((_e, cx) => this.drill(p, cx))
-          .child(div().text_size(12).font_semibold().text_color(o.surface).child("Its issues"))))
+          .child(div().text_size(tx(12)).font_semibold().text_color(o.surface).child("Its issues"))))
       .child(div().flex_none().h(1).bg(o.line))
-      .child(v_flex().id("pj-body").h(300).min_h(0).flex_shrink(1).overflow_y_scrollbar().pr(6)
-        .child(d ? TextView.markdown(`pmd-${p.id}`, d.content || "*No overview.*").selectable(true).text_size(13).text_color(o.muted).on_link_click((url, cx) => this.open(url, cx))
-          : div().text_size(12.8).text_color(this.err ? o.fix : o.dim).child(this.err || "Loading…")));
+      .child(v_flex().id("pj-body").h(bx(300)).min_h(0).flex_shrink(1).overflow_y_scrollbar().pr(6)
+        .child(d ? TextView.markdown(`pmd-${p.id}`, d.content || "*No overview.*").selectable(true).text_size(tx(13)).text_color(o.muted).on_link_click((url, cx) => this.open(url, cx))
+          : div().text_size(tx(12.8)).text_color(this.err ? o.fix : o.dim).child(this.err || "Loading…")));
   }
 
   // The new issue's form.
@@ -1386,24 +1403,24 @@ export default class Linear extends View {
     const states = f.team ? f.states[f.team.id] ?? [] : [];
     const pick = (id, items, isOn, onPick) => h_flex().gap(6).flex_wrap().items_center().children(items.map((x, i) => {
       const on = isOn(x);
-      return h_flex().id(`${id}-${i}`).flex_none().h(24).px(8).gap(5).items_center().rounded(6).cursor_pointer()
+      return h_flex().id(`${id}-${i}`).flex_none().h(bx(24)).px(8).gap(5).items_center().rounded(6).cursor_pointer()
         .border_1().border_color(on ? o.accent : o.line).when(on, (el) => el.bg(tint(o.accent, 0.14))).when(!on, (el) => el.hover((s) => s.bg(o.raised)))
         .on_click((_e, cx) => {
           onPick(x, cx);
           cx.notify();
         })
-        .children(x.parts.filter(Boolean).map((p) => (typeof p === "string" ? div().text_size(12).text_color(on ? o.fg : o.muted).child(p) : p)));
+        .children(x.parts.filter(Boolean).map((p) => (typeof p === "string" ? div().text_size(tx(12)).text_color(on ? o.fg : o.muted).child(p) : p)));
     }));
-    const input = (state) => h_flex().h(36).flex_none().px(12).items_center().rounded(8).border_1().border_color(o.line).bg(o.sunk)
-      .child(Input.new(state).flex_1().h_full().text_size(13).text_color(o.fg));
+    const input = (state) => h_flex().h(bx(36)).flex_none().px(12).items_center().rounded(8).border_1().border_color(o.line).bg(o.sunk)
+      .child(Input.new(state).flex_1().h_full().text_size(tx(13)).text_color(o.fg));
     return v_flex().flex_1().min_h(0).gap(12)
       .child(h_flex().flex_none().gap(10).items_center()
         .child(this.backButton(o, this.fromLabel()))
-        .child(div().text_size(14).font_semibold().text_color(o.fg).child(`New issue in ${this.workspace()?.name ?? "Linear"}`)))
+        .child(div().text_size(tx(14)).font_semibold().text_color(o.fg).child(`New issue in ${this.workspace()?.name ?? "Linear"}`)))
       .child(input(this.title))
       .child(input(this.desc))
       .child(this.field(o, "Team", f.teams
-        ? pick("tm", f.teams.map((t) => ({ ...t, parts: [div().font_family(MONO).text_size(11.5).text_color(o.muted).child(t.key), t.name] })), (t) => t.id === f.team?.id, (t, cx) => this.pickTeam(t, cx))
+        ? pick("tm", f.teams.map((t) => ({ ...t, parts: [div().font_family(MONO).text_size(tx(11.5)).text_color(o.muted).child(t.key), t.name] })), (t) => t.id === f.team?.id, (t, cx) => this.pickTeam(t, cx))
         : div().text_color(o.dim).child("Loading…")))
       .child(this.field(o, "Status", states.length
         ? pick("st", states.filter((s) => s.type !== "completed" && s.type !== "canceled").map((s) => ({ ...s, parts: [icon(stateIcon(s), hue(o, s.color), 12), s.name] })), (s) => s.id === f.state, (s) => (f.state = s.id))
@@ -1413,24 +1430,24 @@ export default class Linear extends View {
       .child(this.field(o, "Assignee", pick("me", [{ me: true, parts: [icon("person", o.muted, 12), "Me"] }, { me: false, parts: ["Nobody"] }], (x) => x.me === f.assignToMe, (x) => (f.assignToMe = x.me))))
       .child(h_flex().flex_none().gap(10).items_center()
         .child(div().flex_1())
-        .child(h_flex().id("create-btn").flex_none().h(30).px(14).items_center().rounded(7).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
+        .child(h_flex().id("create-btn").flex_none().h(bx(30)).px(14).items_center().rounded(7).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
           .on_click((_e, cx) => this.submit(cx))
-          .child(div().text_size(12.5).font_semibold().text_color(o.surface).child("Create issue"))));
+          .child(div().text_size(tx(12.5)).font_semibold().text_color(o.surface).child("Create issue"))));
   }
 
   menuView(o) {
     const m = this.menu;
     return v_flex().flex_none().gap(2).p(10).rounded(10).border_1().border_color(o.line).bg(o.raised).shadow_md()
-      .child(div().px(6).pb(6).text_size(13).font_semibold().text_color(o.fg).child(m.title))
+      .child(div().px(6).pb(6).text_size(tx(13)).font_semibold().text_color(o.fg).child(m.title))
       .children(m.items.map((it, i) => {
         const on = i === m.at;
-        return h_flex().id(`mi-${i}`).h(30).px(8).gap(10).items_center().rounded(6).cursor_pointer()
+        return h_flex().id(`mi-${i}`).h(bx(30)).px(8).gap(10).items_center().rounded(6).cursor_pointer()
           .when(on, (el) => el.bg(tint(o.accent, 0.18)))
           .when(!on, (el) => el.hover((s) => s.bg(o.sunk)))
           .on_click((_e, cx) => this.choose(it, cx))
-          .child(div().flex_none().w(14).font_family(MONO).text_size(11.5).text_color(o.dim).child(String(i + 1)))
+          .child(div().flex_none().w(bx(14)).font_family(MONO).text_size(tx(11.5)).text_color(o.dim).child(String(i + 1)))
           .when(Boolean(it.icon), (el) => el.child(icon(it.icon, hue(o, it.color), 13)))
-          .child(div().text_size(13).when(on, (el) => el.font_medium()).text_color(on ? o.fg : o.muted).child(it.label));
+          .child(div().text_size(tx(13)).when(on, (el) => el.font_medium()).text_color(on ? o.fg : o.muted).child(it.label));
       }));
   }
 
@@ -1482,11 +1499,11 @@ export default class Linear extends View {
 
   signInView(o) {
     return v_flex().flex_none().gap(12).px(14).py(18).items_start()
-      .child(div().text_size(15).font_semibold().text_color(o.fg).child("Sign in to Linear"))
-      .child(div().text_size(13).text_color(o.muted).line_height(1.5).child("You're not signed in to Linear on any machine. Signing in opens a terminal here running herdr-linear's sign-in, which opens Linear in your browser; then open this again. The TUI plugin, if you use it, shares the sign-in."))
-      .child(h_flex().id("signin-btn").flex_none().h(30).px(14).items_center().rounded(7).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
+      .child(div().text_size(tx(15)).font_semibold().text_color(o.fg).child("Sign in to Linear"))
+      .child(div().text_size(tx(13)).text_color(o.muted).line_height(1.5).child("You're not signed in to Linear on any machine. Signing in opens a terminal here running herdr-linear's sign-in, which opens Linear in your browser; then open this again. The TUI plugin, if you use it, shares the sign-in."))
+      .child(h_flex().id("signin-btn").flex_none().h(bx(30)).px(14).items_center().rounded(7).bg(o.accent).cursor_pointer().hover((s) => s.opacity(0.85))
         .on_click((_e, cx) => this.signIn(cx))
-        .child(div().text_size(12.5).font_semibold().text_color(o.surface).child("Sign in")))
+        .child(div().text_size(tx(12.5)).font_semibold().text_color(o.surface).child("Sign in")))
       .child(words(o, [[["or try the demo", o.accent, (cx) => {
         this.demo = true;
         this.signedOut = false;
@@ -1510,7 +1527,7 @@ export default class Linear extends View {
       .p(16)
       .gap(10)
       .bg(t.popover)
-      .text_size(13)
+      .text_size(tx(13))
       // The keyboard: the filter's, in the list (as Recap's), so ↑ ↓ reach the
       // list through it; on a screen without one, the popup's own.
       .when((scr !== "list" && scr !== "create") || this.signedOut, (el) => el.track_focus(this.keys))
@@ -1529,10 +1546,10 @@ export default class Linear extends View {
         cx.notify();
       })
       .when(scr === "list" && !this.signedOut, (el) => el
-        .child(h_flex().h(36).flex_none().px(12).gap(10).items_center().rounded(9).border_1().border_color(o.line).bg(o.sunk)
+        .child(h_flex().h(bx(36)).flex_none().px(12).gap(10).items_center().rounded(9).border_1().border_color(o.line).bg(o.sunk)
           .child(icon("search", o.dim, 15))
-          .child(Input.new(this.input).flex_1().h_full().text_size(13).text_color(o.fg))
-          .child(div().flex_none().text_size(12).text_color(o.muted).child(this.demo ? "Demo · made-up workspace" : "")))
+          .child(Input.new(this.input).flex_1().h_full().text_size(tx(13)).text_color(o.fg))
+          .child(div().flex_none().text_size(tx(12)).text_color(o.muted).child(this.demo ? "Demo · made-up workspace" : "")))
         .child(this.tabBar(t, o))
         .child(this.listView(o)))
       .when(scr === "list" && Boolean(this.signedOut), (el) => el.child(this.signInView(o)))
@@ -1542,7 +1559,7 @@ export default class Linear extends View {
       .when(Boolean(this.menu), (el) => el.child(this.menuView(o)))
       .when(Boolean(note), (el) => el.child(h_flex().flex_none().gap(8).items_center()
         .when(Boolean(this.busy), (el) => el.child(icon("work", o.accent, 12).spin(1100)))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(noteColor).child(note))))
+        .child(div().flex_1().min_w(0).truncate().text_size(tx(12)).text_color(noteColor).child(note))))
       .child(h_flex().flex_none().gap(14).flex_wrap().items_center().pt(8).border_t_1().border_color(o.line).children(this.footer(o)));
   }
 }

@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Linear mod.json",
+  "description": "What Herdr reads from the Linear mod's mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open (cmd-l) shows it: width and height are the popup's size, as a share of the window (0.8) or in pixels."
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "font_size": {
+          "title": "Font size",
+          "description": "Size of this mod's main text in px; smaller and larger text keep their proportion to it.",
+          "type": "number",
+          "default": 13,
+          "minimum": 9,
+          "maximum": 24,
+          "multipleOf": 0.5,
+          "x-step": 0.5,
+          "x-unit": "px"
+        },
+        "scale": {
+          "title": "Scale",
+          "description": "Scales this mod's icons, buttons and row heights. 1 is Herdr's own size.",
+          "type": "number",
+          "default": 1,
+          "minimum": 0.8,
+          "maximum": 1.6,
+          "multipleOf": 0.05,
+          "x-step": 0.05
+        },
+        "placement": {
+          "title": "Opens as",
+          "description": "Where cmd-l shows it: the popup, a pane beside your terminal, or a tab of its own. The switch at the top right of the list still moves it.",
+          "type": "string",
+          "enum": [
+            "popup",
+            "pane",
+            "tab"
+          ],
+          "x-labels": {
+            "popup": "Popup",
+            "pane": "Pane",
+            "tab": "Tab"
+          },
+          "default": "popup"
+        },
+        "default_tab": {
+          "title": "First tab",
+          "description": "The tab it opens on: the one you were on last, or always the same one.",
+          "type": "string",
+          "enum": [
+            "last",
+            "mine",
+            "projects",
+            "recent"
+          ],
+          "x-labels": {
+            "last": "Last used",
+            "mine": "My issues",
+            "projects": "Projects",
+            "recent": "Recent"
+          },
+          "default": "last"
+        },
+        "open_with": {
+          "title": "Open links with",
+          "description": "What opens an issue or a project in Linear: your browser, or Linear's desktop app.",
+          "type": "string",
+          "enum": [
+            "browser",
+            "app"
+          ],
+          "x-labels": {
+            "browser": "Browser",
+            "app": "Linear app"
+          },
+          "default": "browser"
+        },
+        "teams": {
+          "title": "Teams",
+          "description": "Team keys (ENG, WEB) that My issues, Recent and Projects are limited to. None: every team. An issue found by its key or by search shows whatever its team.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "start_state": {
+          "title": "Start: status",
+          "description": "The status Start moves an issue to, by name. Empty, or a team without a status of that name: the team's first started one (In Progress).",
+          "type": "string",
+          "default": ""
+        },
+        "start_assign": {
+          "title": "Start: assign to me",
+          "description": "Start makes an unassigned issue yours.",
+          "type": "boolean",
+          "default": true
+        },
+        "start_prompt": {
+          "title": "Start: first prompt",
+          "description": "What Start types into the new worktree's agent; {identifier}, {title} and {url} are filled in. Not set: /ticket {identifier} where Claude Code has a ticket command, a plain prompt elsewhere. Set and empty: no prompt.",
+          "type": "string"
+        },
+        "project_start_prompt": {
+          "title": "Start: a project's first prompt",
+          "description": "What starting a project types into its new worktree's agent; {name} and {url} are filled in. Not set: \"Work on the Linear project at {url}\". Set and empty: no prompt.",
+          "type": "string"
+        },
+        "worktree_command": {
+          "title": "Worktree command",
+          "description": "A command that makes new worktrees instead of git worktree add: run with sh in the repo, on the space's machine, with HERDR_LINEAR_REPO, HERDR_LINEAR_BRANCH, HERDR_LINEAR_BASE and HERDR_LINEAR_LABEL set. The worktree it leaves on that branch is the one opened.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    }
+  }
+}

@@ -50,6 +50,8 @@ type appRequest struct {
 	Path    string   `json:"path,omitempty"`   // unworktree
 	BG      bool     `json:"bg,omitempty"`
 	Job     string   `json:"job,omitempty"`
+	// The mod's own settings (its mod.json), over this machine's config.json.
+	Settings *config `json:"settings,omitempty"`
 }
 
 // appNew is a new issue, as the mod's form has it.
@@ -145,6 +147,9 @@ func runApp(ctx context.Context, cfg config, args []string, stdout io.Writer) er
 	var req appRequest
 	if err := json.Unmarshal([]byte(args[0]), &req); err != nil {
 		return fmt.Errorf("app: %w", err)
+	}
+	if req.Settings != nil {
+		cfg = cfg.with(*req.Settings)
 	}
 	var out any
 	var err error
@@ -516,6 +521,13 @@ func appWorktree(ctx context.Context, cfg config, t appTree, dirs []string, expl
 	if path := gitWorktreeOn(ctx, repo, t.Branch); path != "" {
 		return map[string]any{"path": path, "created": false, "prompt": prompt}, nil
 	}
+	if cfg.WorktreeCommand != "" {
+		path, err := worktreeByCommand(ctx, cfg, repo, target{Branch: t.Branch, Label: t.Label, TeamKey: t.TeamKey})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"path": path, "created": true, "prompt": appPrompt(cfg, t, path, repo)}, nil
+	}
 	main := repo
 	if common, err := gitOutput(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
 		main = filepath.Dir(strings.TrimSuffix(common, "\n"))
@@ -546,7 +558,7 @@ func appWorktree(ctx context.Context, cfg config, t appTree, dirs []string, expl
 // popup's: the project's, or /ticket where Claude Code has one.
 func appPrompt(cfg config, t appTree, dirs ...string) string {
 	if t.Project != "" {
-		return expandProjectPrompt(cfg.ProjectStartPrompt, project{Name: t.Project, URL: t.URL})
+		return projectStartPrompt(cfg, project{Name: t.Project, URL: t.URL})
 	}
 	return startPrompt(cfg, issue{Identifier: t.Identifier, Title: t.Title, URL: t.URL}, dirs...)
 }

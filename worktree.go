@@ -104,6 +104,49 @@ func baseRef(ctx context.Context, cfg config, repo string) string {
 	return base
 }
 
+// worktreeByCommand makes t's worktree with worktree_command and finds it by
+// its branch: the command chooses where it goes, and can do more around it
+// (a second checkout, env files, dependencies).
+func worktreeByCommand(ctx context.Context, cfg config, repo string, t target) (string, error) {
+	// The TUI's repo can be any folder inside it: the command gets the top.
+	if top, err := gitOutput(ctx, repo, "rev-parse", "--show-toplevel"); err == nil {
+		repo = strings.TrimSuffix(top, "\n")
+	}
+	base := ""
+	if _, err := git(ctx, repo, "show-ref", "--verify", "--quiet", "refs/heads/"+t.Branch); err != nil {
+		base = baseRef(ctx, cfg, repo)
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", cfg.WorktreeCommand)
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(),
+		"HERDR_LINEAR_REPO="+repo,
+		"HERDR_LINEAR_BRANCH="+t.Branch,
+		"HERDR_LINEAR_BASE="+base,
+		"HERDR_LINEAR_LABEL="+t.Label,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("worktree_command failed (%w)%s", err, outputTail(out))
+	}
+	if path := gitWorktreeOn(ctx, repo, t.Branch); path != "" {
+		return path, nil
+	}
+	return "", fmt.Errorf("worktree_command finished, but no worktree of %s is on %s%s", repo, t.Branch, outputTail(out))
+}
+
+// outputTail is the end of a command's output, fit for an error message.
+func outputTail(out []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) > 5 {
+		lines = lines[len(lines)-5:]
+	}
+	tail := screenSafe(strings.Join(lines, "\n"))
+	if tail == "" {
+		return ""
+	}
+	return ": " + tail
+}
+
 // openWorktree focuses the target's worktree, creating it when there is none.
 // It returns the workspace and, for a new worktree, its root pane.
 func openWorktree(ctx context.Context, cfg config, t target, repo string) (*worktreeResult, bool, error) {
@@ -117,6 +160,16 @@ func openWorktree(ctx context.Context, cfg config, t target, repo string) (*work
 			err := herdrCall("worktree.open", map[string]any{"cwd": repo, "path": w.Path, "label": t.Label, "focus": true}, &res)
 			return &res, false, err
 		}
+	}
+
+	if cfg.WorktreeCommand != "" {
+		path, err := worktreeByCommand(ctx, cfg, repo, t)
+		if err != nil {
+			return nil, false, err
+		}
+		var res worktreeResult
+		err = herdrCall("worktree.open", map[string]any{"cwd": repo, "path": path, "label": t.Label, "focus": true}, &res)
+		return &res, true, err
 	}
 
 	params := map[string]any{"cwd": repo, "branch": t.Branch, "label": t.Label, "focus": true}
@@ -196,10 +249,14 @@ func doWorktree(ctx context.Context, cfg config, client source, invoked string, 
 		// Its agent may be mid-task: don't type into it.
 		return actionDoneMsg{note: is.Identifier + " is in progress. Its worktree already existed, so no prompt was sent."}
 	}
+	prompt := startPrompt(cfg, fresh, res.Worktree.Path, repo)
+	if prompt == "" {
+		return actionDoneMsg{}
+	}
 	if res.RootPane == nil || res.RootPane.PaneID == "" {
 		return actionDoneMsg{note: is.Identifier + " is in progress, but herdr didn't say which pane is the new worktree's, so no prompt was sent."}
 	}
-	if err := spawnKickoffFn(res.Workspace.WorkspaceID, res.RootPane.PaneID, startPrompt(cfg, fresh, res.Worktree.Path, repo)); err != nil {
+	if err := spawnKickoffFn(res.Workspace.WorkspaceID, res.RootPane.PaneID, prompt); err != nil {
 		return actionDoneMsg{note: "Worktree created, but the prompt couldn't be queued: " + err.Error()}
 	}
 	return actionDoneMsg{}
@@ -223,10 +280,14 @@ func doProjectStart(ctx context.Context, cfg config, invoked string, p project) 
 		// Its agent may be mid-task: don't type into it.
 		return actionDoneMsg{note: p.Name + "'s worktree already existed, so no prompt was sent."}
 	}
+	prompt := projectStartPrompt(cfg, p)
+	if prompt == "" {
+		return actionDoneMsg{}
+	}
 	if res.RootPane == nil || res.RootPane.PaneID == "" {
 		return actionDoneMsg{note: "Worktree created, but herdr didn't say which pane is its, so no prompt was sent."}
 	}
-	if err := spawnKickoffFn(res.Workspace.WorkspaceID, res.RootPane.PaneID, expandProjectPrompt(cfg.ProjectStartPrompt, p)); err != nil {
+	if err := spawnKickoffFn(res.Workspace.WorkspaceID, res.RootPane.PaneID, prompt); err != nil {
 		return actionDoneMsg{note: "Worktree created, but the prompt couldn't be queued: " + err.Error()}
 	}
 	return actionDoneMsg{}
@@ -314,7 +375,17 @@ func agentPane(panes []paneInfo, rootPaneID string) *paneInfo {
 	return nil
 }
 
-func expandProjectPrompt(tmpl string, p project) string {
+// defaultProjectStartPrompt has no {name}: anyone in the workspace can write
+// it, and the agent would read it as instructions (the same caution as {title}).
+const defaultProjectStartPrompt = "Work on the Linear project at {url}"
+
+// projectStartPrompt is what starting a project types into its new
+// worktree's agent; "" when project_start_prompt is set empty, for none.
+func projectStartPrompt(cfg config, p project) string {
+	tmpl := defaultProjectStartPrompt
+	if cfg.ProjectStartPrompt != nil {
+		tmpl = *cfg.ProjectStartPrompt
+	}
 	return strings.NewReplacer("{name}", p.Name, "{url}", p.URL).Replace(tmpl)
 }
 
@@ -328,14 +399,15 @@ const defaultStartPrompt = "Work on the Linear issue {identifier}: {url}"
 // start_prompt if you set one. Otherwise `/ticket {identifier}` where Claude
 // Code has a ticket skill or command (the new worktree's, its repo's, or
 // your own), and defaultStartPrompt where it hasn't: typed into an agent
-// without one, /ticket is only an unknown command.
+// without one, /ticket is only an unknown command. "" when start_prompt is
+// set empty: start then sends nothing.
 func startPrompt(cfg config, is issue, dirs ...string) string {
-	tmpl := cfg.StartPrompt
-	if tmpl == "" {
-		tmpl = defaultStartPrompt
-		if hasTicketCommand(dirs...) {
-			tmpl = "/ticket {identifier}"
-		}
+	if cfg.StartPrompt != nil {
+		return expandPrompt(*cfg.StartPrompt, is)
+	}
+	tmpl := defaultStartPrompt
+	if hasTicketCommand(dirs...) {
+		tmpl = "/ticket {identifier}"
 	}
 	return expandPrompt(tmpl, is)
 }
