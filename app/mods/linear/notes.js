@@ -14,7 +14,8 @@ export const pageUrl = (id) => `https://www.notion.so/${id.replaceAll("-", "")}`
 
 /**
  * The id of the page for `what`: { project: { name, url } | null, issue: { key, title, url } | null },
- * an issue's under its project's. A page that's missing is made, with its Linear link as its first line.
+ * an issue's under its project's. A page that's missing is made from its template, the page Issue or Project
+ * under _Templates in the root, with its Linear link for {{linear_url}}; with no template, the link is all it has.
  * `ntn(args)` runs the Notion CLI and gives its answer, parsed.
  */
 export async function notePage(ntn, root, { project, issue }) {
@@ -32,8 +33,16 @@ export async function notePage(ntn, root, { project, issue }) {
     await ntn(["api", `v1/pages/${made.id}/markdown`, "-X", "PATCH", "-d", JSON.stringify({ type: "insert_content", insert_content: { content: body } })]);
     return made.id;
   };
+  const template = async (title, url) => {
+    const dir = await child(root, "_Templates", false);
+    const id = dir && (await child(dir, title, false));
+    const markdown = id ? (await ntn(["api", `v1/pages/${id}/markdown`])).markdown : "";
+    // Notion gives the placeholder back escaped, \{\{linear_url\}\}.
+    return markdown ? markdown.replace(/\\?\{\\?\{linear_url\\?\}\\?\}/g, () => url) : url;
+  };
   const name = project?.name ?? NO_PROJECT;
-  const pid = (await child(root, name, false)) ?? (await create(root, name, project ? project.url || name : "Issues that belong to no Linear project."));
+  const pid = (await child(root, name, false)) ??
+    (await create(root, name, !project ? "Issues that belong to no Linear project." : project.url ? await template("Project", project.url) : name));
   if (!issue) return pid;
-  return (await child(pid, issue.key, true)) ?? (await create(pid, `${issue.key} ${issue.title}`, issue.url));
+  return (await child(pid, issue.key, true)) ?? (await create(pid, `${issue.key} ${issue.title}`, await template("Issue", issue.url)));
 }

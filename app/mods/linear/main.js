@@ -1032,24 +1032,16 @@ export default class Linear extends View {
   // in the browser.
   openNote(cx) {
     const is = this.screen === "issue" ? this.cur : null;
-    const pr = is ? is.project && (this.projectsFor(null).find((p) => p.id === is.project.id) ?? is.project) : this.curProject;
+    const pr = is ? is.project : this.curProject;
     if (this.demo) return this.say(`Demo: would open ${is?.identifier ?? pr.name}'s page in Notion`, cx);
     if (this.busy) return;
     this.busy = `Finding ${is?.identifier ?? pr.name}'s page in Notion…`;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const root = (await fs.readFile(`${home()}/.config/notion-linear/root`, "utf8").catch(() => "")).trim();
+        const { root, mod, ntn } = await this.notion();
         if (!root) throw new Error("No Notion page is set as the root of your Linear notes: set it with the notion-linear skill (note.sh root <its URL>).");
-        const mod = await fs.readFile(`${appHome()}/mods/notion-notes/mod.json`, "utf8").catch(() => null);
-        let bin = "ntn";
-        try { bin = JSON.parse(mod ?? "{}").settings?.ntn || bin; } catch { /* its default */ }
-        const ntn = async (args) => {
-          const r = await exec(bin, args, { timeout: 60000 });
-          if (r.code !== 0) throw new Error(`Notion: ${(r.stderr || r.stdout).trim().split("\n").pop() || `${bin} exit ${r.code}`}`);
-          return JSON.parse(r.stdout);
-        };
-        const id = await notePage(ntn, root, { project: pr ? { name: pr.name, url: pr.url ?? "" } : null, issue: is ? { key: is.identifier, title: is.title, url: is.url } : null });
+        const id = await notePage(ntn, root, this.noteOf(is, pr));
         this.busy = "";
         if (mod === null) return cx.open_url(pageUrl(id));
         this.dismiss();
@@ -1060,6 +1052,28 @@ export default class Linear extends View {
         this.say(String(e?.message ?? e), cx, true);
       }
     });
+  }
+
+  // The root page of the notes (empty when none is set), the Notion notes mod's
+  // mod.json (null without the mod), and the Notion CLI, its binary from that mod's settings.
+  async notion() {
+    const root = (await fs.readFile(`${home()}/.config/notion-linear/root`, "utf8").catch(() => "")).trim();
+    const mod = await fs.readFile(`${appHome()}/mods/notion-notes/mod.json`, "utf8").catch(() => null);
+    let bin = "ntn";
+    try { bin = JSON.parse(mod ?? "{}").settings?.ntn || bin; } catch { /* its default */ }
+    const ntn = async (args) => {
+      const r = await exec(bin, args, { timeout: 60000 });
+      if (r.code !== 0) throw new Error(`Notion: ${(r.stderr || r.stdout).trim().split("\n").pop() || `${bin} exit ${r.code}`}`);
+      return JSON.parse(r.stdout);
+    };
+    return { root, mod, ntn };
+  }
+
+  // What notePage takes for an issue and its project (either can be null); an
+  // issue's project has no link, the projects list's does.
+  noteOf(is, pr) {
+    pr = pr && (this.projectsFor(null).find((p) => p.id === pr.id) ?? pr);
+    return { project: pr ? { name: pr.name, url: pr.url ?? "" } : null, issue: is ? { key: is.identifier, title: is.title, url: is.url } : null };
   }
 
   toggleHelp(cx) {
@@ -1415,6 +1429,16 @@ export default class Linear extends View {
         this.loadAll(cx);
         this.openIssue(res.issue, cx);
         this.say(res.note, cx);
+        if (this.demo) return;
+        // Its note is made after it opens, and only when the notes are set up:
+        // the mod is used without them too.
+        const note = this.noteOf(res.issue, res.issue.project);
+        try {
+          const { root, ntn } = await this.notion();
+          if (root) await notePage(ntn, root, note);
+        } catch (e) {
+          this.say(`Created ${res.issue.identifier}, but its note in Notion wasn't made: ${e?.message ?? e}`, cx, true);
+        }
       } catch (e) {
         this.busy = "";
         this.say(String(e?.message ?? e), cx, true);

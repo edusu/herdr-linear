@@ -208,8 +208,13 @@ team and project.
 **Notes in Notion.** *Notes* (`m`) on an issue's or a project's screen opens
 its page in the tree the `notion-linear` skill keeps: a page per project
 under one root page, and a page per issue (titled with its key) under its
-project's, or under *No project*. A page that's missing is made, with its
-Linear link as its first line. It opens beside you in the Notion notes mod
+project's, or under *No project*. A page that's missing is made from a
+template kept in Notion: the page *Issue* or *Project* under a page titled
+`_Templates` in the root, with `{{linear_url}}` in it replaced by its Linear
+link. Without that template, the link is its first line. A new issue made
+here gets its page (and its project's, if missing) right after, when the
+root page is set; if Notion fails, the issue stays made and the app says so.
+It opens beside you in the Notion notes mod
 (`notion-notes`) when that's installed, else in the browser. It needs the
 Notion CLI (`ntn`) signed in on this computer, and the root page set once:
 `.agents/skills/notion-linear/note.sh root <the page's URL>`.

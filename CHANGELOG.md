@@ -6,6 +6,13 @@
   (`m`) opens its page in the `notion-linear` skill's tree (a page per
   project, its issues' under it), made if it has none: in the Notion notes
   mod beside you, or in the browser without it.
+- **A note starts from its template.** A project's or an issue's page in
+  Notion, from the app or `note.sh`, is made from the page *Project* or
+  *Issue* under `_Templates` in the root, with `{{linear_url}}` replaced by
+  its Linear link; without one it starts with the link, as before. An issue
+  made in the app gets its note right after, when the notes' root is set.
+  `note.sh create KEY` (or `--project NAME`) makes the pages without
+  writing to them.
 - **Every key of a screen under `?` (or `F1`),** and the footer keeps to the
   main ones.
 - **Labels, sub-issues, archiving and replies.** An issue's labels are a

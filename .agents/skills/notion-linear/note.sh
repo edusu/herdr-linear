@@ -7,7 +7,7 @@ conf="${XDG_CONFIG_HOME:-$HOME/.config}/notion-linear/root"
 none="No project"
 
 die() { echo "$*" >&2; exit 1; }
-usage() { die "usage: note.sh root [URL] | find|read|append KEY | find|read|append --project NAME"; }
+usage() { die "usage: note.sh root [URL] | find|read|create|append KEY | find|read|create|append --project NAME"; }
 
 # Child pages of a page, as "id<TAB>title" lines.
 children() {
@@ -43,6 +43,19 @@ create() {
   printf %s "$new"
 }
 
+# template NAME URL: the Markdown of the page NAME under _Templates in the root, with URL
+# for its {{linear_url}}, which Notion gives back escaped; just URL without one.
+template() {
+  tid=$(child "$root" is _Templates)
+  [ -z "$tid" ] || tid=$(child "$tid" is "$1")
+  md=
+  if [ -n "$tid" ]; then
+    md=$(ntn api "v1/pages/$tid/markdown")
+    md=$(printf %s "$md" | jq -r --arg u "$2" '.markdown // "" | gsub("\\\\?[{]\\\\?[{]linear_url\\\\?[}]\\\\?[}]"; $u)')
+  fi
+  printf %s "${md:-$2}"
+}
+
 # Asks Linear for the names: pname purl, and for an issue key ititle iurl.
 resolve() {
   key=
@@ -71,6 +84,23 @@ locate() {
   pid=$(child "$root" is "$pname")
   iid=
   if [ -n "$key" ] && [ -n "$pid" ]; then iid=$(child "$pid" key "$key"); fi
+}
+
+# Makes the pages that are missing; target is the one asked for.
+ensure() {
+  if [ -z "$pid" ]; then
+    content="Issues that belong to no Linear project."
+    [ -z "$purl" ] || content=$(template Project "$purl")
+    pid=$(create "$root" "$pname" "$content")
+  fi
+  target=$pid
+  if [ -n "$key" ]; then
+    if [ -z "$iid" ]; then
+      content=$(template Issue "$iurl")
+      iid=$(create "$pid" "$ititle" "$content")
+    fi
+    target=$iid
+  fi
 }
 
 url() { printf 'https://www.notion.so/%s' "$(printf %s "$1" | tr -d -)"; }
@@ -104,17 +134,16 @@ read)
     if [ -n "$iid" ]; then ntn pages get "$iid"; else echo "(no note yet)"; fi
   fi
   ;;
+create)
+  [ $# -ge 1 ] || usage
+  resolve "$@"; locate; ensure
+  url "$target"; echo
+  ;;
 append)
   [ $# -ge 1 ] || usage
   body=$(cat)
   [ -n "$body" ] || die "nothing to append: pass Markdown on stdin"
-  resolve "$@"; locate
-  [ -n "$pid" ] || pid=$(create "$root" "$pname" "${purl:-Issues that belong to no Linear project.}")
-  target=$pid
-  if [ -n "$key" ]; then
-    [ -n "$iid" ] || iid=$(create "$pid" "$ititle" "$iurl")
-    target=$iid
-  fi
+  resolve "$@"; locate; ensure
   insert "$target" "$body"
   url "$target"; echo
   ;;
