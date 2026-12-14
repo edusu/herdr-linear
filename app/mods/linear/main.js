@@ -13,7 +13,7 @@
 import { View, div } from "gpui-kit";
 import * as fs from "fs/promises";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popup } from "gpui-base";
-import { agents, panes, focused, machines, spaces, run, exec, theme, home, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents } from "herdr";
+import { agents, panes, focused, machines, spaces, run, exec, theme, home, appHome, props, closeOverlay, openOverlay, nextCommand, knownAgents, window as appWindow } from "herdr";
 import { PLACEMENTS, placementOf } from "./placement.js";
 import { tones, tint, countPill, stateIcon, projectIcon, PRIORITIES, priorityIcon, hue, icon, chip, words, key, cap, ago, MONO, tx, bx, setSizes } from "./look.js";
 import { settingsOf, sizesOf, linkFor } from "./settings.js";
@@ -144,7 +144,7 @@ const GROUPS = { "": "as listed", status: "status", priority: "priority", projec
 // Every key of a screen, for its help (? or F1): the footer has room for the main ones only.
 const HELP = {
   list: [[["↑", "↓"], "choose"], [["enter"], "open"], [["←", "→"], "change tabs; back out of a project's issues"], [["^s"], "start the chosen issue"], [["^n"], "new issue"],
-    [["^o"], "open in Linear"], [["^f"], "filter by status"], [["^g"], "group"], [["^t"], "next workspace"], [["F1"], "these keys"], [["esc"], "close"]],
+    [["^o"], "open in Linear"], [["^f"], "filter by status"], [["^g"], "group"], [["^t"], "next workspace"], [["^r"], "reload"], [["F1"], "these keys"], [["esc"], "close"]],
   issue: [[["w"], "open its worktree, made if there's none"], [["s"], "start: In Progress, yours, and an agent on it"], [["c"], "status"], [["a"], "assignee"], [["p"], "priority"],
     [["j"], "project"], [["d"], "due date"], [["l"], "labels"], [["e"], "edit its title and description"], [["u"], "new sub-issue"], [["n"], "new issue"],
     [["x"], "archive or cancel it"], [["m"], "its notes in Notion"], [["o"], "open in Linear"], [["y"], "copy its key"], [["b"], "copy its branch"], [["g"], "pull request"],
@@ -277,6 +277,14 @@ export default class Linear extends View {
       if (this.screen === "list" && !this.busy) this.loadAll(cx);
     });
 
+    // The window active again: seen from a timer, as render can't start work.
+    this.wasActive = true;
+    cx.timer.every(1000, (cx) => {
+      const active = appWindow()?.active ?? false;
+      if (active && !this.wasActive) this.catchUp(cx);
+      this.wasActive = active;
+    });
+
     // Key bindings and `herdr-app do`: linear.escape, linear.demo,
     // linear.next, linear.prev, linear.reload.
     cx.spawn(async (cx) => {
@@ -284,7 +292,7 @@ export default class Linear extends View {
         const c = await nextCommand();
         if (c === "escape") this.escape(cx);
         // pane.go moved onto this copy (mod.json: focusable).
-        else if (c === "focus") (this.signedOut ? this.keys : this.screen === "list" ? this.input : this.screen === "create" ? this.title : this.keys).focus();
+        else if (c === "focus") this.catchUp(cx), (this.signedOut ? this.keys : this.screen === "list" ? this.input : this.screen === "create" ? this.title : this.keys).focus();
         // Tab (keys.json binds it here, over the app's own): on the new
         // issue's form, from the title to the description and back.
         else if ((c === "tab" || c === "backtab") && this.edit) {
@@ -401,6 +409,7 @@ export default class Linear extends View {
   // ── lists ──────────────────────────────────────────────────────────────
 
   loadAll(cx) {
+    this.loadedAt = Date.now();
     for (const t of TABS) this.load(t.id, cx);
     if (this.drilled) this.loadProject(this.drilled, cx);
   }
@@ -488,6 +497,14 @@ export default class Linear extends View {
   reload(cx) {
     if (this.screen === "issue") return this.loadDetail(cx);
     this.loadAll(cx);
+  }
+
+  // On coming back to the mod (its pane focused, the window active again):
+  // what changed elsewhere meanwhile, unless the lists were just asked for.
+  catchUp(cx) {
+    if (this.signedOut || this.busy || !this.loadedAt || Date.now() - this.loadedAt < 10000) return;
+    this.loadAll(cx);
+    if (this.screen === "issue" && this.cur && !this.edit && !this.typing && !this.pick) this.loadDetail(cx);
   }
 
   // What your own list has nothing for, shortly after you stop typing: an
@@ -1572,6 +1589,7 @@ export default class Linear extends View {
     else if (k === "ctrl-o" && r) this.open((r.issue ?? r.project).url, cx);
     else if (k === "ctrl-n") this.create(cx);
     else if (k === "ctrl-t") this.switchWorkspace(cx);
+    else if (k === "ctrl-r") this.reload(cx);
     else if ((k === "ctrl-f" || k === "ctrl-g") && this.listsIssues()) this.openPick(k === "ctrl-f" ? "f-state" : "group", cx);
     else return false;
     return true;
@@ -1691,6 +1709,10 @@ export default class Linear extends View {
       }));
     }
     bar = bar.child(div().flex_1());
+    const loading = Object.values(this.lists).some((l) => l?.loading);
+    bar = bar.child(div().id("reload").flex().flex_none().items_center().justify_center().w(bx(26)).h(bx(26)).rounded(6).cursor_pointer().tooltip("Reload from Linear (ctrl+r)")
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.reload(cx))
+      .child(loading ? icon("refresh", o.accent, 13).spin(1100) : icon("refresh", o.muted, 13)));
     const here = placementOf({ overlay: this.own.overlay, pane: this.ownPane()?.pane }, panes(), this.origin);
     bar = bar.child(h_flex().flex_none().p(2).gap(2).rounded(7).bg(o.sunk).children(PLACEMENTS.map((pl) =>
       div().id(`as-${pl.key}`).flex().items_center().h(bx(22)).px(8).rounded(5).text_size(tx(12)).tooltip(pl.about)

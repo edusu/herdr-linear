@@ -12,3 +12,5 @@ bin=$(ls "$HOME"/.local/share/herdr-linear/app/*/herdr-linear 2>/dev/null | sort
 req=$(jq -nc --arg q "$query" --argjson v "$vars" --argjson w "$write" '{op: "graphql", query: $q, variables: $v, write: $w}')
 # herdr-linear answers errors as {"error": ...} with exit 0.
 "$bin" app "$req" | jq 'if .error then (.error + "\n" | halt_error(1)) else .data end'
+# The Linear mod in the Herdr app, if it's open, shows the change at once.
+if $write && command -v herdr-app >/dev/null 2>&1; then herdr-app do linear.reload >/dev/null 2>&1 || true; fi
